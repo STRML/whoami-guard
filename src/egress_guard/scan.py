@@ -1460,6 +1460,10 @@ def _is_strict_loopback_url(raw: str) -> bool:
     host = parsed.hostname
     if not host:
         return False
+    if "[" in parsed.netloc or "]" in parsed.netloc:
+        host_part = parsed.netloc.rsplit(":", 1)[0] if not parsed.netloc.endswith("]") else parsed.netloc
+        if host_part != f"[{host}]":
+            return False
     norm = host.lower().rstrip(".")
     if norm == "localhost" or norm.endswith(".localhost"):
         return all(_LOCALHOST_LABEL.match(lbl) for lbl in norm.split("."))
@@ -1540,13 +1544,15 @@ def _is_standalone_loopback_curl(raw_cmd: str) -> bool:
     return bool(urls) and all(_is_strict_loopback_url(u) for u in urls)
 
 
-def _own_only_chain(segs: list[str], own_hosts: list[str], raw_joined: str = "") -> bool:
-    """True when every segment in the scanned shell chain talks only to own hosts, or the entire command is one
+def _own_only_chain(segs: list[str], own_hosts: list[str], raw_joined: str = "", *,
+                    allow_loopback_curl: bool = False) -> bool:
+    """True when every segment in the scanned shell chain talks only to own hosts, or the entire Bash command is one
     standalone strict loopback `curl` call."""
     joined = "\n".join(segs)
     if len(joined) > FUZZY_MAX:
         return False
-    if len(segs) == 1 and raw_joined.strip() == segs[0].strip() and _is_standalone_loopback_curl(raw_joined):
+    if (allow_loopback_curl and len(segs) == 1 and raw_joined.strip() == segs[0].strip()
+            and _is_standalone_loopback_curl(raw_joined)):
         return True
     for seg in segs:
         if _NON_LOGIN_NET.search(seg) or _has_publishes_anywhere(seg):
@@ -1631,7 +1637,7 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
         if not texts:
             return []
         texts = [_strip_local_cloudstorage(t, ident.own_hosts) for t in texts]
-        own_ok = _own_only_chain(texts, ident.own_hosts, raw_joined=joined)
+        own_ok = _own_only_chain(texts, ident.own_hosts, raw_joined=joined, allow_loopback_curl=(tool_name == "Bash"))
     if not strict and _is_local_file_write(tool_name, tool_input, joined):
         return []
     host_ok = bool(ident.allow_hosts) and host_allowed(joined, ident.allow_hosts)
