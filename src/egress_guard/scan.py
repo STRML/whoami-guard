@@ -1619,7 +1619,7 @@ def _name_view(t: str, ident: Identity, cut: re.Pattern | None, own_ok: bool) ->
 
 
 def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = False,
-                   cwd: str | None = None) -> list[Finding]:
+                   cwd: str | None = None, *, allow_loopback_curl: bool = False) -> list[Finding]:
     """Findings for one PreToolUse event (Claude Code and Codex send the same tool_name / tool_input shape)."""
     shell = tool_name in SHELL_TOOLS and not strict
     skip = ("description",) if shell else (
@@ -1637,7 +1637,10 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
         if not texts:
             return []
         texts = [_strip_local_cloudstorage(t, ident.own_hosts) for t in texts]
-        own_ok = _own_only_chain(texts, ident.own_hosts, raw_joined=joined, allow_loopback_curl=(tool_name == "Bash"))
+        own_ok = _own_only_chain(
+            texts, ident.own_hosts, raw_joined=joined,
+            allow_loopback_curl=(allow_loopback_curl and tool_name == "Bash"),
+        )
     if not strict and _is_local_file_write(tool_name, tool_input, joined):
         return []
     host_ok = bool(ident.allow_hosts) and host_allowed(joined, ident.allow_hosts)
@@ -1655,7 +1658,8 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
         # a shell line can name an allowed host and still send elsewhere (pipes, substitutions, git host:path;
         # release review 2026-10-30), so an allowed host in a shell command turns a block into a question
         return [Finding(f.kind + "@host", f.needle, f.where)
-                for f in scan_tool_call(tool_name, tool_input, replace(ident, allow_hosts=[]), strict, cwd)]
+                for f in scan_tool_call(tool_name, tool_input, replace(ident, allow_hosts=[]), strict, cwd,
+                                        allow_loopback_curl=allow_loopback_curl)]
     needles = ident.needles()
     ignore = safe_ignore(ident)
     cut = re.compile("|".join(re.escape(x) for x in ignore), re.IGNORECASE) if ignore else None

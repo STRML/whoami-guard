@@ -14,7 +14,7 @@ USER = "jankowalski"
 
 
 def bash(cmd, ident=ID):
-    return scan_tool_call("Bash", {"command": cmd}, ident)
+    return scan_tool_call("Bash", {"command": cmd}, ident, allow_loopback_curl=True)
 
 
 @pytest.fixture
@@ -267,4 +267,10 @@ def test_loopback_curl_unsafe_or_chained_shapes_blocked(cmd):
     ("exec_command", f"curl -A 'x'-xhttp://proxy:8080 'http://127.0.0.1:9/?p=/Users/{USER}/a'"),
 ])
 def test_loopback_curl_non_bash_shell_tools_blocked(tool_name, cmd):
-    assert scan_tool_call(tool_name, {"command": cmd}, ID), (tool_name, cmd)
+    assert scan_tool_call(tool_name, {"command": cmd}, ID, allow_loopback_curl=True), (tool_name, cmd)
+
+
+def test_loopback_curl_default_caller_and_shim_blocked():
+    cmd = f"curl -sf 'http://127.0.0.1:9379/v1/models?p=/Users/{USER}/a'"
+    assert scan_tool_call("Bash", {"command": cmd}, ID)
+    assert scan_tool_call("Bash", {"command": [cmd]}, ID)
