@@ -144,3 +144,36 @@ def test_parallel_retries_only_consume_once(isolated):
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: control.consume(ev, isolated), range(4)))
     assert results.count(True) == 1
+
+
+def test_multiline_reader_line_continuation_allowed():
+    ev = {
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": (
+                "git --git-dir=$HOME/.dotfiles --work-tree=$HOME add \\\n"
+                "  .claude/CLAUDE.md \\\n"
+                "  .claude/settings.json \\\r\n"
+                "  .codex/hooks.json"
+            )
+        },
+        "cwd": "/tmp",
+        "session_id": "test-session-123456789",
+    }
+    assert pre(ev) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo \\\\\npython3 -c \"open('.claude/settings.json', 'w')\"",
+    "dir C:\\&python3 -c \"open('.claude/settings.json', 'w')\"",
+    "echo x > \\\n  ~/.claude/settings.json",
+    "sed -i '' \\\n  's/a/b/' ~/.claude/settings.json",
+])
+def test_multiline_and_backslash_bypasses_still_blocked(cmd):
+    ev = {
+        "tool_name": "Bash",
+        "tool_input": {"command": cmd},
+        "cwd": "/tmp",
+        "session_id": "test-session-123456789",
+    }
+    assert pre(ev)["permissionDecision"] == "deny"

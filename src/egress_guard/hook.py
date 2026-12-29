@@ -189,7 +189,8 @@ _READ_ONLY_ALLOW = re.compile(r"(?:whoami-guard-allow|egress_guard[./\\]allow|ru
 
 
 def _segments(cmd: str) -> list[str]:
-    """Split a shell line on unquoted ; | & and newlines; a heredoc body stays with the command that reads it."""
+    """Split a shell line on unquoted ; | & and newlines; line continuations (\\\n) and heredoc bodies stay with
+    their command."""
     out, cur, q, i, n = [], [], "", 0, len(cmd)
     while i < n:
         c = cmd[i]
@@ -202,6 +203,21 @@ def _segments(cmd: str) -> list[str]:
                 i += 1
         elif c in "'\"":
             q = c
+            cur.append(c)
+        elif c == "\\" and i + 1 < n:
+            nxt = cmd[i + 1]
+            if nxt == "\\":
+                cur.append("\\\\")
+                i += 2
+                continue
+            if nxt == "\n":
+                cur.append(" ")
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < n and cmd[i + 2] == "\n":
+                cur.append(" ")
+                i += 3
+                continue
             cur.append(c)
         elif c == "<" and (m := _HEREDOC.match(cmd, i)):
             end = re.compile(r"^\s*" + re.escape(m.group(1)) + r"\s*$", re.M).search(cmd, m.end())
