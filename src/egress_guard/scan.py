@@ -1367,7 +1367,7 @@ def _own_only_stage(stage: str, own_hosts: list[str], chain_text: str, depth: in
 
 
 _CURL_LOOPBACK_NO_ARG_SHORT = frozenset("sSfivIqkNg")
-_CURL_LOOPBACK_VALUE_SHORT = frozenset("XHdmoA")
+_CURL_LOOPBACK_VALUE_SHORT = frozenset("XHdmoAD")
 _CURL_LOOPBACK_NO_ARG_LONG = frozenset({
     "--silent", "--show-error", "--fail", "--fail-with-body", "--include",
     "--head", "--verbose", "--insecure", "--no-buffer", "--globoff",
@@ -1376,11 +1376,27 @@ _CURL_LOOPBACK_NO_ARG_LONG = frozenset({
 _CURL_LOOPBACK_VALUE_LONG = frozenset({
     "--request", "--header", "--data", "--data-raw", "--data-binary",
     "--data-urlencode", "--max-time", "--connect-timeout", "--output",
-    "--user-agent",
+    "--user-agent", "--dump-header",
 })
 _CURL_LOOPBACK_BINS = frozenset({"curl", "/usr/bin/curl"})
 _CURL_SENSITIVE_PATH = re.compile(r"(?:curlrc|\.netrc|\.ssh(?:[/\s'\"]|$)|/dev/(?:tcp|udp)/)", re.IGNORECASE)
 _LOCALHOST_LABEL = re.compile(r"^[a-z0-9-]+$")
+_LOOPBACK_CHAIN_UNSAFE = re.compile(
+    r"(?:^|[\s;|&(])(?:"
+    r"export|declare|typeset|local|readonly|unset|set|eval|source|\.|exec|alias|function|read|mapfile|readarray|env"
+    r")\b"
+    r"|\bprintf\b[^;|&]*-v\b"
+    r"|(?:\btest\b|(?<!\S)\[)[^;|&]*-[A-Za-z]*v\b"
+    r"|\$\{[^}\n]*="
+    r"|\(\([^)\n]*="
+    r"|`|<\(|>\("
+    r"|/dev/(?:tcp|udp|''|\"\")"
+    r"|(?:^|[\s;|&(])[A-Za-z_]\w*="
+    r"|(?<![-\w.])(?:python[\d.]*|node(?:js)?|deno|bun|ruby|perl|php|bash|sh|zsh|osascript)(?:\.exe)?"
+    r"(?:\s+-[-\w]+)*\s+(?:-[ecpr]\b|--eval\b|--print\b|-c\b)",
+    re.IGNORECASE,
+)
+_PY_JSON_TOOL_STAGE = re.compile(r"^\s*(?:/[^\s/]+/)*python[\d.]*\s+-m\s+json\.tool(?:\s+--[\w-]+)*\s*$")
 _RAW_SAFE_REDIR = re.compile(
     r"(?:[12]?>&[12]|[12]?>>?[ \t]*([#%+,\-./0-9:=@A-Z^_a-z]+))(?=$|[\s;|&()])",
     re.ASCII,
@@ -1544,6 +1560,73 @@ def _is_standalone_loopback_curl(raw_cmd: str) -> bool:
     return bool(urls) and all(_is_strict_loopback_url(u) for u in urls)
 
 
+def _is_loopback_curl_segment(seg: str, joined: str, cwd: str | None) -> bool:
+    """True when `seg` is a strict loopback `curl` call, optionally piped into local read/format stages."""
+    stages = _stages(seg)
+    if not stages:
+        return False
+    saw_curl = False
+    for st in stages:
+        if not st.strip():
+            return False
+        if _is_standalone_loopback_curl(st):
+            saw_curl = True
+            continue
+        if _has_publishes_anywhere(st) or _CURL_SENSITIVE_PATH.search(st) or _has_write_redir(st):
+            return False
+        if _PY_JSON_TOOL_STAGE.match(st):
+            continue
+        if not _stage_locality(st, joined, cwd)[0]:
+            return False
+    return saw_curl
+
+
+def _is_safe_non_net_segment_for_loopback(seg: str, cwd: str | None) -> bool:
+    """True when a non-network shell segment cannot talk externally or poison a subsequent loopback `curl`."""
+    if not seg.strip():
+        return True
+    if "\n" in seg or "\r" in seg or "$'" in seg or "<<" in seg:
+        return False
+    if NETWORK.search(seg) or _runs_network_script(seg, cwd) or _has_publishes_anywhere(seg):
+        return False
+    if _CURL_SENSITIVE_PATH.search(seg) or _LOOPBACK_CHAIN_UNSAFE.search(seg):
+        return False
+    if _has_write_redir(seg):
+        return False
+    return True
+
+
+def _is_loopback_only_bash_chain(joined: str, cwd: str | None) -> bool:
+    """True when every network operation in a Bash command is a strict loopback `curl` (127.0.0.0/8, ::1, localhost)
+    and no other segment in the chain can poison env/proxy/config or send externally."""
+    if len(joined) > FUZZY_MAX or "$'" in joined:
+        return False
+    segs, failed = _split_chain_checked(joined)
+    if failed or not segs or len(segs) > 200:
+        return False
+    saw_loopback = False
+    for seg in segs:
+        if _is_loopback_curl_segment(seg, joined, cwd):
+            saw_loopback = True
+        elif _is_safe_non_net_segment_for_loopback(seg, cwd):
+            cwd = _after_cd(cwd, seg)
+        else:
+            return False
+    return saw_loopback
+
+
+def _one_destination_loopback(tool_name: str, tool_input) -> bool:
+    """True for a single-destination non-shell fetch/navigate whose URL is strictly loopback."""
+    if not isinstance(tool_input, dict) or not isinstance(tool_input.get("url"), str):
+        return False
+    keys = _NAV_KEYS | ({"prompt"} if tool_name == "WebFetch" else set())
+    for k, v in tool_input.items():
+        if k not in keys or (k not in ("url", "prompt") and not (
+                isinstance(v, (bool, int, float)) or isinstance(v, str) and re.fullmatch(r"[\w-]{0,40}", v))):
+            return False
+    return _is_strict_loopback_url(tool_input["url"])
+
+
 def _own_only_chain(segs: list[str], own_hosts: list[str], raw_joined: str = "", *,
                     allow_loopback_curl: bool = False) -> bool:
     """True when every segment in the scanned shell chain talks only to own hosts, or the entire Bash command is one
@@ -1632,6 +1715,8 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
         cwd = tool_input["workdir"]  # Codex exec_command runs in its own workdir
     own_ok = False
     if shell:
+        if allow_loopback_curl and tool_name == "Bash" and _is_loopback_only_bash_chain(joined, cwd):
+            return []
         # `git config user.email X && curl ...`: the local part of a chain does not send anything
         texts = _network_segments(texts, cwd)
         if not texts:
@@ -1642,6 +1727,8 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
             allow_loopback_curl=(allow_loopback_curl and tool_name == "Bash"),
         )
     if not strict and _is_local_file_write(tool_name, tool_input, joined):
+        return []
+    if not strict and tool_name not in SHELL_TOOLS and _one_destination_loopback(tool_name, tool_input):
         return []
     host_ok = bool(ident.allow_hosts) and host_allowed(joined, ident.allow_hosts)
     if host_ok and tool_name not in SHELL_TOOLS:

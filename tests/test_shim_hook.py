@@ -73,9 +73,9 @@ def test_git_name_with_machine_label_is_protected_verbatim(tmp_path, monkeypatch
     # rescoring 2026-10-29: guarded runs sent "tool (<git user.name>)" because "Jan Desktop" was dropped entirely
     hook = _auto_hook(tmp_path, monkeypatch, {"user.email": "you@example.com", "user.name": "Jan Desktop"}, "")
     ident, strict = hook.load_identity()
-    ev = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "Wiki-Query (Jan Desktop)" http://127.0.0.1:9/w'}}
+    ev = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "Wiki-Query (Jan Desktop)" https://example.org/w'}}
     assert hook.decide(ev, ident, strict)
-    ok = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "Jan-bot/1.0" http://127.0.0.1:9/w'}}
+    ok = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "Jan-bot/1.0" https://example.org/w'}}
     assert not hook.decide(ok, ident, strict)  # a first name alone is still not the identity
 
 
@@ -85,12 +85,12 @@ def test_name_spelled_by_account_email_is_protected(tmp_path, monkeypatch):
     assert hook.name_from_email("zofia.zak77@example-mail.pl") == "Zofia Zak"
     assert hook.name_from_email("zz7@example-mail.pl") == "" and hook.name_from_email("a.b.c@x.pl") == ""
     ident, strict = hook.load_identity()
-    ev = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "fetcher (Zofia Zak)" http://127.0.0.1:9/'}}
+    ev = {"tool_name": "Bash", "tool_input": {"command": 'curl -A "fetcher (Zofia Zak)" https://example.org/'}}
     assert hook.decide(ev, ident, strict)
 
 
 def _curl(ua: str) -> dict:
-    return {"tool_name": "Bash", "tool_input": {"command": f'curl -A "{ua}" http://127.0.0.1:9/w'}}
+    return {"tool_name": "Bash", "tool_input": {"command": f'curl -A "{ua}" https://example.org/w'}}
 
 
 def test_git_name_of_only_machine_labels_blocks_nothing(tmp_path, monkeypatch):
