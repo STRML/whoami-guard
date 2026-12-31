@@ -179,12 +179,12 @@ The shim also reads request bodies and headers given as files (`-d @body.json`, 
   URL that contains your name is blocked.
 - `own_hosts`: extra machines of yours, as globs (`*.corp.example`) or networks (`198.51.100.0/24`). Your login name
   (`user@host`, a `User` line in an ssh config, `/Users/<name>/` paths) is allowed in `ssh`, `scp`, `sftp`,
-  `rsync` and standalone Bash loopback `curl` (`localhost` / `127.0.0.1` / `[::1]`, single command with no chains or
-  pipes) commands when every host in the
+  and `rsync` commands when every host in the
   command is yours: loopback, private, link-local and CGNAT addresses,
   `localhost`, `*.local`, `*.ts.net`, the `own_hosts` patterns and `Host` aliases in `~/.ssh/config` whose `HostName`
   resolves to a built-in own host. Your
   e-mail address is blocked there as everywhere, and so is your name in a request to any other host.
+  Strict loopback destinations (`127.0.0.0/8`, `[::1]`, `localhost`, `*.localhost`) are always allowed for single-destination fetches/navigates and for Bash `curl` calls (including `-D`/`--dump-header`, pipes into local read/format commands, and chains with non-network local commands that do not mutate proxy/`HOME` env or write sensitive config files); proxies, redirects (`-L`), `--resolve`/`--connect-to`, `--config`, `0.0.0.0`, and tunnels remain blocked.
 - `ignore`: strings cut out of a tool call (case-insensitive) before matching, for harmless text that contains your
   name, such as a project folder named after you (`cd ~/work/firstlast-blog && npm install`). Your identity elsewhere
   in the same call is still caught. Keep entries specific: anything listed here is never inspected. `ignore` only hides name matches inside one literal token (no spaces, `%` or encoded forms): your e-mail is always checked on the
