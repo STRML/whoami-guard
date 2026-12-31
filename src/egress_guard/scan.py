@@ -279,7 +279,8 @@ _LOCAL_FS = frozenset({"cp", "mv", "mkdir", "rmdir", "rm", "touch", "ln", "chmod
 _LOGIN_TOOLS = frozenset({"ssh", "scp", "sftp", "rsync"})
 # Additional benign non-exec, non-network commands allowed inside `ssh <ownhost> '...'` alongside `_PURE_READERS` / `_LOCAL_FS`
 _REMOTE_SAFE_CMDS = frozenset({"uptime", "hostname", "uname", "whoami", "id", "date", "ps", "free", "sysctl",
-                               "sw_vers", "vm_stat", "true", "false", "tee"})
+                               "sw_vers", "vm_stat", "true", "false", "tee", "cd"})
+_SSH_FORWARD_OPTS = frozenset("JFSLRDW")
 # Command substitution, process substitution, /dev/tcp|udp, and `${VAR=val}`/`${VAR:=val}` variable staging
 _SUBST = re.compile(r"\$\(|`|[<>]\(|/dev/(?:tcp|udp)/|\$\{[^}\n]*=")
 _SSH_ARG_OPTS = frozenset("bcDEeFIiJLlmOopQRSWw")
@@ -1276,9 +1277,11 @@ def _extract_ssh_target_host(tok: str) -> str:
     return head.rsplit("@", 1)[1] if "@" in head else head
 
 
-def _ssh_dest_and_cmd(argv: list[str]) -> tuple[str | None, list[str]]:
+def _ssh_dest_and_cmd(argv: list[str], *, strict_forwarding: bool = False) -> tuple[str | None, list[str]]:
     """Return `(dest_host, remote_cmd_tokens)` for `ssh`/`sftp`, or `(None, [])` if routing options (`-J`, `-F`,
-    `-S`, risky `-o`) prevent proving the destination."""
+    `-S`, risky `-o`, and forwarding options `-L`/`-R`/`-D`/`-W` when `strict_forwarding`) prevent proving the
+    destination."""
+    reject_opts = _SSH_FORWARD_OPTS if strict_forwarding else ("J", "F", "S")
     skip_opt = ""
     end_opts = False
     for idx_tok, tok in enumerate(argv[1:], start=1):
@@ -1293,7 +1296,7 @@ def _ssh_dest_and_cmd(argv: list[str]) -> tuple[str | None, list[str]]:
         if not end_opts and tok.startswith("-") and tok != "-":
             flags = tok[1:]
             for idx, ch in enumerate(flags):
-                if ch in ("J", "F", "S"):
+                if ch in reject_opts:
                     return None, []
                 if ch == "o":
                     rest = flags[idx + 1:]
@@ -1308,6 +1311,8 @@ def _ssh_dest_and_cmd(argv: list[str]) -> tuple[str | None, list[str]]:
                         skip_opt = ch
                     break
             continue
+        if strict_forwarding and tok.split(":", 1)[0].split("/", 1)[0].count("@") > 1:
+            return None, []
         return _extract_ssh_target_host(tok), argv[idx_tok + 1:]
     return None, []
 
@@ -1316,7 +1321,27 @@ def _has_publishes_anywhere(text: str) -> bool:
     return publishes(text) or publishes(re.sub(r"""['"`]""", " ", text))
 
 
-def _remote_cmd_is_own_only(remote_cmd: str, own_hosts: list[str], depth: int) -> bool:
+def _is_safe_remote_git(argv: list[str]) -> bool:
+    """Allow non-edit `git config` inside a configured own-host remote command (e.g. setting git identity)."""
+    if _bin_name(argv[0]) != "git":
+        return False
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] in ("-C", "--git-dir", "--work-tree"):
+            i += 2
+            continue
+        return False
+    if i >= len(argv) or argv[i] != "config":
+        return False
+    rest = argv[i + 1:]
+    if any(t in ("-e", "--edit", "--exec-path") or t.startswith("--exec-path=") for t in rest):
+        return False
+    return not any(t.startswith("!") for t in rest)
+
+
+def _remote_cmd_is_own_only(remote_cmd: str, own_hosts: list[str], depth: int, *,
+                            host_pred=None, allow_remote_git: bool = False,
+                            strict_forwarding: bool = False) -> bool:
     """Validate a remote command executed on an own host: every stage must be a benign non-network command (strict
     allowlist) or a nested login tool targeting `own_hosts`."""
     if depth > 3 or _SUBST.search(remote_cmd) or _NON_LOGIN_NET.search(remote_cmd) or _has_publishes_anywhere(remote_cmd):
@@ -1332,9 +1357,13 @@ def _remote_cmd_is_own_only(remote_cmd: str, own_hosts: list[str], depth: int) -
                 return False
             word = _bin_name(parsed[1][0])
             if word in _LOGIN_TOOLS:
-                if not _own_only_stage(st, own_hosts, remote_cmd, depth + 1, piped=piped, has_in_redir="<" in seg):
+                if not _own_only_stage(st, own_hosts, remote_cmd, depth + 1, piped=piped, has_in_redir="<" in seg,
+                                       host_pred=host_pred, allow_remote_git=allow_remote_git,
+                                       strict_forwarding=strict_forwarding):
                     return False
             elif word in _REMOTE_SAFE_CMDS:
+                continue
+            elif allow_remote_git and _is_safe_remote_git(parsed[1]):
                 continue
             elif not _stage_locality(st, remote_cmd)[0]:
                 return False
@@ -1342,10 +1371,13 @@ def _remote_cmd_is_own_only(remote_cmd: str, own_hosts: list[str], depth: int) -
 
 
 def _own_only_stage(stage: str, own_hosts: list[str], chain_text: str, depth: int = 0, *,
-                    piped: bool = False, has_in_redir: bool = False) -> bool:
+                    piped: bool = False, has_in_redir: bool = False,
+                    host_pred=None, allow_remote_git: bool = False,
+                    strict_forwarding: bool = False) -> bool:
     """True when `stage` can only read locally or talk to `own_hosts` (never third parties or non-login exfiltrators)."""
     if depth > 3 or _SUBST.search(stage) or _NON_LOGIN_NET.search(stage) or _has_publishes_anywhere(stage):
         return False
+    check = host_pred or (lambda h: is_own(h, own_hosts))
     parsed = _split_stage_tokens(stage)
     if not parsed:
         return False
@@ -1354,15 +1386,17 @@ def _own_only_stage(stage: str, own_hosts: list[str], chain_text: str, depth: in
     if word in _PURE_READERS or word in _LOCAL_FS or word == "find":
         return _stage_locality(stage, chain_text)[0]
     if word in ("ssh", "sftp"):
-        dest, remote_toks = _ssh_dest_and_cmd(argv)
-        if not dest or not is_own(dest, own_hosts):
+        dest, remote_toks = _ssh_dest_and_cmd(argv, strict_forwarding=strict_forwarding)
+        if not dest or not check(dest):
             return False
         if not remote_toks:
             return word == "sftp" or not (piped or has_in_redir)
-        return _remote_cmd_is_own_only(" ".join(remote_toks), own_hosts, depth)
+        return _remote_cmd_is_own_only(" ".join(remote_toks), own_hosts, depth,
+                                       host_pred=check, allow_remote_git=allow_remote_git,
+                                       strict_forwarding=strict_forwarding)
     if word in ("scp", "rsync"):
         res = _parse_scp_rsync_args(envs, argv)
-        return res is not None and all(is_own(h, own_hosts) for h in res[0])
+        return res is not None and all(check(h) for h in res[0])
     return False
 
 
@@ -1627,6 +1661,46 @@ def _one_destination_loopback(tool_name: str, tool_input) -> bool:
     return _is_strict_loopback_url(tool_input["url"])
 
 
+def _own_ssh_payload_chain(segs: list[str], own_hosts: list[str]) -> bool:
+    """True when a shell chain contains at least one `ssh`/`sftp`/`scp`/`rsync` command whose destinations all match
+    configured `own_hosts` (never merely built-in RFC1918/`*.local` ranges), and every segment and remote command
+    cannot forward data to non-own hosts, run non-login network tools, or use proxy/forwarding flags."""
+    if not own_hosts or not segs:
+        return False
+    joined = "\n".join(segs)
+    if len(joined) > FUZZY_MAX:
+        return False
+    check = lambda h: is_own(h, own_hosts, include_builtin=False)  # noqa: E731
+    saw_own_login = False
+    for seg in segs:
+        if _SUBST.search(seg) or _NON_LOGIN_NET.search(seg) or _has_publishes_anywhere(seg):
+            return False
+        stages = _stages(seg)
+        piped = len(stages) > 1
+        has_in_redir = "<" in seg
+        seg_has_login = False
+        for st in stages:
+            if not st.strip():
+                continue
+            parsed = _split_stage_tokens(st)
+            if not parsed:
+                return False
+            envs, argv = parsed
+            word = _bin_name(argv[0])
+            if not _own_only_stage(st, own_hosts, joined, piped=piped, has_in_redir=has_in_redir,
+                                   host_pred=check, allow_remote_git=True, strict_forwarding=True):
+                return False
+            if word in ("ssh", "sftp"):
+                saw_own_login = seg_has_login = True
+            elif word in ("scp", "rsync"):
+                res = _parse_scp_rsync_args(envs, argv)
+                if res and res[0]:
+                    saw_own_login = seg_has_login = True
+        if not seg_has_login and _has_write_redir(_command_lines(seg)):
+            return False
+    return saw_own_login
+
+
 def _own_only_chain(segs: list[str], own_hosts: list[str], raw_joined: str = "", *,
                     allow_loopback_curl: bool = False) -> bool:
     """True when every segment in the scanned shell chain talks only to own hosts, or the entire Bash command is one
@@ -1722,6 +1796,8 @@ def scan_tool_call(tool_name: str, tool_input, ident: Identity, strict: bool = F
         if not texts:
             return []
         texts = [_strip_local_cloudstorage(t, ident.own_hosts) for t in texts]
+        if _own_ssh_payload_chain(texts, ident.own_hosts):
+            return []
         own_ok = _own_only_chain(
             texts, ident.own_hosts, raw_joined=joined,
             allow_loopback_curl=(allow_loopback_curl and tool_name == "Bash"),

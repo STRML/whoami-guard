@@ -182,8 +182,11 @@ The shim also reads request bodies and headers given as files (`-d @body.json`, 
   and `rsync` commands when every host in the
   command is yours: loopback, private, link-local and CGNAT addresses,
   `localhost`, `*.local`, `*.ts.net`, the `own_hosts` patterns and `Host` aliases in `~/.ssh/config` whose `HostName`
-  resolves to a built-in own host. Your
-  e-mail address is blocked there as everywhere, and so is your name in a request to any other host.
+  resolves to a built-in own host. When every destination in an `ssh`, `sftp`, `scp`, or `rsync` command explicitly
+  matches `own_hosts` (or a trusted `~/.ssh/config` alias) and the remote command contains only safe local commands
+  (including `git config` without `--edit`/`!`) or nested calls to those same hosts, your full name and e-mail are
+  also allowed in its payload. E-mail addresses and non-login payloads remain blocked on built-in-only ranges (`*.local`,
+  RFC1918), non-own hosts, forwarding flags (`-J`/`-F`/`-S`/`-L`/`-R`/`-D`/`-W`), and non-login network tools.
   Strict loopback destinations (`127.0.0.0/8`, `[::1]`, `localhost`, `*.localhost`) are always allowed for single-destination fetches/navigates and for Bash `curl` calls (including `-D`/`--dump-header`, pipes into local read/format commands, and chains with non-network local commands that do not mutate proxy/`HOME` env or write sensitive config files); proxies, redirects (`-L`), `--resolve`/`--connect-to`, `--config`, `0.0.0.0`, and tunnels remain blocked.
 - `ignore`: strings cut out of a tool call (case-insensitive) before matching, for harmless text that contains your
   name, such as a project folder named after you (`cd ~/work/firstlast-blog && npm install`). Your identity elsewhere

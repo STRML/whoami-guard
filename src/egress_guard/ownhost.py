@@ -75,7 +75,7 @@ def _matches(host: str, ip, pattern) -> bool:
         return False
 
 
-def is_own(host: str, extra=()) -> bool:
+def is_own(host: str, extra=(), *, include_builtin: bool = True) -> bool:
     if not isinstance(host, str):
         return False
     raw = host.strip().lower()
@@ -93,10 +93,11 @@ def is_own(host: str, extra=()) -> bool:
         ip = _ip(raw)
     if not raw:
         return False
-    if ip is not None and any(ip in net for net in _NETS):
-        return True
-    if raw == "localhost" or raw.endswith(_SUFFIXES):
-        return True
+    if include_builtin:
+        if ip is not None and any(ip in net for net in _NETS):
+            return True
+        if raw == "localhost" or raw.endswith(_SUFFIXES):
+            return True
     if isinstance(extra, str):
         return False
     return any(_matches(raw, ip, p) for p in extra)
