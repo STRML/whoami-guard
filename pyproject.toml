@@ -48,3 +48,4 @@ ignore = ["S101", "S311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
