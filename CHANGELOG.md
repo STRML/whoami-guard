@@ -8,11 +8,31 @@
     `whoami-guard-allow`, `whoami-guard-codex`, `whoami-guard-shim`) or subcommand (`hook|allow|codex|shim`).
   - Uses linear-time finite-automata regexes (`regex` crate) + hand-written single-pass O(n) scanners (immune to
     catastrophic backtracking) and zero-regex fast-path prefilters on local commands.
-  - Cold-start speedup vs Python (`bench/bench_native.py`): **17.8×** on `git status` allow (`6.2 ms` vs `111 ms`,
-    p95 `8.25 ms` vs `406 ms`), **15.8×** on loopback `curl`, **16.2×** on `PostToolUse`, **10.6×** on email deny;
+  - Cold-start speedup vs Python (`bench/bench_native.py`): **16.2×** on `git status` allow (`7.1 ms` vs `115.2 ms`,
+    p95 `8.66 ms` vs `203.7 ms`), **12.6×** on loopback `curl`, **13.0×** on `PostToolUse`, **11.9×** on email deny;
     100% differential parity verified against the Python reference (`tests/test_rust_parity.py`,
     `tests/test_rust_full_diff.py`).
   - Build & install locally with `scripts/install-native.sh`.
+- **Fewer false positives on localhost, corporate `own_hosts` / `allow_hosts`, `ssh` heredocs, and local `thebees`:**
+  - Generalized strict `curl` and single-destination `WebFetch`/browser navigation exemptions from loopback-only to
+    explicitly configured `own_hosts` (hostnames, globs, CIDRs — never implicit built-in RFC1918) and `allow_hosts`
+    (now supporting globs such as `*.internal.example`).
+  - Expanded safe `curl` flags (`-w`/`--write-out` rejecting `%output` and sensitive paths, `-b`/`--cookie`,
+    `-c`/`--cookie-jar` rejecting sensitive paths, `-u`, `-F`, `--json`, `--compressed`, `-4`/`-6`/`-G`/`-0`,
+    `--retry`/`--retry-delay`, `--referer`, `--path-as-is`), literal IPv6 `[::1]` brackets, and multiline `\\\n`
+    continuations.
+  - Allowed `ssh <own_host>` remote loopback `curl` stages, literal `ssh <own_host> <<'EOF'` heredocs whose body
+    stays on loopback/`own_hosts`, and common safe SSH `-o` options (`UserKnownHostsFile`, `PreferredAuthentications`,
+    `PubkeyAuthentication`, `ControlMaster`, `Port`, etc.), plus `launchctl`/`systemctl`/`sleep`/`pgrep`/`pkill`/`lsof`.
+  - Exempted local `thebees` board commands (`send`, `notes`, `state`, `poll`, etc.) when using default/loopback Redis
+    while blocking remote `redis://`/`rediss://` URLs.
+- **Ported security & UX hardening from upstream `v0.4.0` (`f90c750`):**
+  - Self-protection now guards `~/.claude/plugins`, bare `~/.claude` moves, `claude plugin disable/uninstall/remove`,
+    JSON `\uXXXX` escape tricks on `disableAllHooks`, and `enabledPlugins` `whoami-guard@...` state changes.
+  - `forge_cut` now strips your GitHub owner handle on read-only positional `gh repo view|clone|list` and
+    `gh api repos/OWNER/...` / `users/OWNER` calls while preserving it on GitHub Enterprise or unknown `GH_HOST`.
+- **Docs:** Replaced `README.md` with a Rust-only guide, added kinetic architecture & telemetry infographic
+  (`docs/architecture.svg`, `docs/architecture.gif`), and linked upstream attribution at the end.
 - Self-protection reads the command line as a shell does (`shell.py`), not by pattern:
   - `thebees send`, `notes` and `state` may mention the controls in a message. Commands, substitutions and redirections
     around the message are still checked, and so is a message when `thebees` is redefined or its output is piped

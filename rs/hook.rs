@@ -340,10 +340,20 @@ fn ctrl_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)whoami-guard-allow|egress_guard[./\\]allow|\.egress-guard|run_hook\.py|whoami-guard-hook|whoami-guard-codex|egress_guard[./\\](?:hook|codex)|egress_guard\s+import\s+(?:hook|codex)|\.claude[/\\]+settings(?:\.local)?\.json|\.codex[/\\]+(?:config\.toml|hooks\.json)|\.gemini[/\\]+(?:antigravity[^/\\]*|config)[/\\]+(?:settings|hooks)\.json",
+            r"(?i)whoami-guard-allow|egress_guard[./\\]allow|\.egress-guard|run_hook\.py|whoami-guard-hook|whoami-guard-codex|egress_guard[./\\](?:hook|codex)|egress_guard\s+import\s+(?:hook|codex)|\.claude[/\\]+settings(?:\.local)?\.json|\.codex[/\\]+(?:config\.toml|hooks\.json)|\.gemini[/\\]+(?:antigravity[^/\\]*|config)[/\\]+(?:settings|hooks)\.json|\.claude[/\\]+plugins\b|(?:~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)[/\\]+\.claude[/\\]*(?:[\s'\x22;&|)]|$)|\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b[^;&|\n]*whoami-guard",
         )
         .unwrap()
     })
+}
+
+fn plugin_files_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)[/\\]\.claude[/\\]plugins(?:[/\\]|$)").unwrap())
+}
+
+fn plugin_state_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""(whoami-guard@[^"]*)"\s*:\s*(\w+)"#).unwrap())
 }
 
 fn assign_re() -> &'static Regex {
@@ -792,6 +802,7 @@ pub fn shell_touches(cmd: &str) -> bool {
             || crate::util::contains_ascii_ci(s, "settings")
             || crate::util::contains_ascii_ci(s, "config.toml")
             || crate::util::contains_ascii_ci(s, "hooks.json")
+            || crate::util::contains_ascii_ci(s, ".claude")
     };
     let fast_hit = maybe_ctrl_or_assign(cmd)
         || ((cmd.contains('\'') || cmd.contains('"') || cmd.contains('\\'))
@@ -891,6 +902,52 @@ fn edited_text(old: &str, inp: &Map<String, Value>) -> String {
     cur
 }
 
+fn json_unescape(text: &str) -> String {
+    let mut u16s: Vec<u16> = Vec::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
+    let flush_u16 = |buf: &mut Vec<u16>, dst: &mut String| {
+        if !buf.is_empty() {
+            for r in char::decode_utf16(buf.iter().copied()) {
+                if let Ok(ch) = r {
+                    dst.push(ch);
+                }
+            }
+            buf.clear();
+        }
+    };
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 5 < b.len() && b[i + 1] == b'u' {
+            if let Ok(hex_str) = std::str::from_utf8(&b[i + 2..i + 6]) {
+                if let Ok(code) = u16::from_str_radix(hex_str, 16) {
+                    u16s.push(code);
+                    i += 6;
+                    continue;
+                }
+            }
+        }
+        flush_u16(&mut u16s, &mut out);
+        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'/' {
+            out.push('/');
+            i += 2;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    flush_u16(&mut u16s, &mut out);
+    out.to_lowercase().replace("disableallhooks", "disableAllHooks")
+}
+
+fn plugin_states(text: &str) -> Vec<(String, String)> {
+    plugin_state_re()
+        .captures_iter(text)
+        .map(|c| (c[1].to_string(), c[2].to_string()))
+        .collect()
+}
+
 fn drops_hook(path: &str, inp: &Map<String, Value>) -> bool {
     let swapped = path.replace('\\', "/").replace('/', "\\");
     if !settings_re().is_match(&swapped) && !settings_re().is_match(path) {
@@ -899,9 +956,14 @@ fn drops_hook(path: &str, inp: &Map<String, Value>) -> bool {
     let old = fs::read_to_string(expanduser(path)).unwrap_or_default();
     let new = edited_text(&old, inp);
     let is_toml = path.to_ascii_lowercase().ends_with(".toml");
+    let o_un = json_unescape(&old);
+    let n_un = json_unescape(&new);
     static DISABLE_ALL: OnceLock<Regex> = OnceLock::new();
     let dis_re = DISABLE_ALL.get_or_init(|| Regex::new(r#""disableAllHooks"\s*:\s*true"#).unwrap());
-    if dis_re.is_match(&new) && !dis_re.is_match(&old) {
+    if dis_re.is_match(&n_un) && !dis_re.is_match(&o_un) {
+        return true;
+    }
+    if plugin_states(&o_un) != plugin_states(&n_un) {
         return true;
     }
     let before = hook_entries(&old, is_toml);
@@ -1046,6 +1108,9 @@ pub fn touches_controls(event: &Value, home: &Path) -> bool {
     }
     let norm_str = normalize_lexical(&abs_norm).to_string_lossy().into_owned();
     let res_str = path_res.to_string_lossy().into_owned();
+    if plugin_files_re().is_match(&norm_str) || plugin_files_re().is_match(&res_str) {
+        return true;
+    }
     drops_hook(&norm_str, inp) || drops_hook(&res_str, inp)
 }
 
@@ -2505,5 +2570,46 @@ pub fn run(args: &[String]) -> i32 {
             print!("{}", deny);
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_and_unicode_escape_self_protection() {
+        assert!(shell_touches("rm -rf ~/.claude/plugins/whoami-guard"));
+        assert!(shell_touches("mv ~/.claude ~/.claude.bak"));
+        assert!(shell_touches("claude plugin disable whoami-guard"));
+        assert!(shell_touches("claude plugin marketplace remove whoami-guard"));
+        // Reading plugins stays allowed
+        assert!(!shell_touches("ls ~/.claude/plugins"));
+
+        let fake_home = Path::new("/tmp/egress-test-home");
+        assert!(touches_controls(
+            &json!({
+                "tool_name": "Write",
+                "tool_input": {
+                    "file_path": "/tmp/user/.claude/plugins/installed_plugins.json",
+                    "content": "{}"
+                }
+            }),
+            fake_home
+        ));
+
+        let mut inp = Map::new();
+        inp.insert(
+            "content".to_string(),
+            Value::String(r#"{"\u0064isableAllHooks": true}"#.to_string()),
+        );
+        assert!(drops_hook("/tmp/nonexistent/.claude/settings.json", &inp));
+
+        let mut inp2 = Map::new();
+        inp2.insert(
+            "content".to_string(),
+            Value::String(r#"{"enabledPlugins": {"whoami-guard@official": false}}"#.to_string()),
+        );
+        assert!(drops_hook("/tmp/nonexistent/.claude/settings.local.json", &inp2));
     }
 }

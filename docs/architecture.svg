@@ -1,0 +1,314 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 584" width="1200" height="584" role="img" aria-label="whoami-guard native Rust architecture and latency telemetry">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="584" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b0e17"/>
+      <stop offset="50%" stop-color="#101627"/>
+      <stop offset="100%" stop-color="#0b0e17"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#1e2740" stroke-width="0.7" opacity="0.55"/>
+    </pattern>
+    <pattern id="hazard" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="7" height="14" fill="#ff5a00" opacity="0.16"/>
+    </pattern>
+    <linearGradient id="limeBar" x1="210" y1="0" x2="590" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#77f2cc"/>
+      <stop offset="100%" stop-color="#d8fa82"/>
+    </linearGradient>
+    <linearGradient id="spineGrad" x1="170" y1="272" x2="1022" y2="272" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c1adff"/>
+      <stop offset="35%" stop-color="#ff6bc1"/>
+      <stop offset="68%" stop-color="#2bd9ff"/>
+      <stop offset="100%" stop-color="#d8fa82"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .sans { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .flowR { stroke-dasharray: 8 6; animation: dashR 1.2s linear infinite; }
+    .flowL { stroke-dasharray: 8 6; animation: dashL 1.8s linear infinite; }
+    .beat1 { animation: hb 1.8s ease-in-out infinite; }
+    .beat2 { animation: hb 1.8s ease-in-out 0.45s infinite; }
+    .beat3 { animation: hb 1.8s ease-in-out 0.9s infinite; }
+    .scanBar { animation: sweep 3.0s linear infinite; }
+    @keyframes dashR { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
+    @keyframes dashL { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 28; } }
+    @keyframes hb { 0%, 100% { opacity: 1; } 50% { opacity: 0.32; } }
+    @keyframes sweep { 0% { transform: translateX(0px); } 100% { transform: translateX(432px); } }
+  </style>
+
+  <!-- Outer rounded midnight frame -->
+  <rect x="4" y="4" width="1192" height="576" rx="16" fill="url(#bgGrad)" stroke="#2d354c" stroke-width="2"/>
+  <rect x="5" y="5" width="1190" height="574" rx="15" fill="url(#grid)"/>
+
+  <!-- Header Bar -->
+  <g>
+    <!-- Geometric 3-tile shield badge -->
+    <rect x="28" y="20" width="44" height="44" rx="10" fill="#141a2a" stroke="#3c4760" stroke-width="1.5"/>
+    <rect x="35" y="27" width="13" height="13" rx="3" fill="#d8fa82"/>
+    <rect x="52" y="27" width="13" height="13" rx="3" fill="#2bd9ff"/>
+    <rect x="35" y="44" width="30" height="13" rx="3" fill="#77f2cc" opacity="0.9"/>
+
+    <text x="86" y="42" class="sans" font-size="22" font-weight="900" fill="#f3f4ff" letter-spacing="1.2">WHOAMI-GUARD</text>
+    <text x="86" y="60" class="mono" font-size="11" fill="#a9b4ce" letter-spacing="0.8">NATIVE RUST EGRESS HOOK  ·  CLAUDE CODE  ·  CODEX  ·  ANTIGRAVITY  ·  CURL/WGET SHIM</text>
+
+    <!-- Status pill -->
+    <rect x="898" y="26" width="274" height="32" rx="8" fill="#1b260d" stroke="#d8fa82" stroke-width="1.5"/>
+    <circle cx="918" cy="42" r="4.5" fill="#d8fa82" class="beat1"/>
+    <text x="932" y="46" class="mono" font-size="11.5" font-weight="700" fill="#d8fa82" letter-spacing="0.5">RUST STATIC 2.3 MB · O(n) DFA</text>
+  </g>
+
+  <!-- KPI Strip (4 cards) -->
+  <g>
+    <!-- KPI 1: Cold Start -->
+    <rect x="28" y="80" width="274" height="68" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <rect x="28" y="80" width="274" height="3" rx="1.5" fill="#d8fa82"/>
+    <text x="42" y="100" class="mono" font-size="10" font-weight="700" fill="#d8fa82" letter-spacing="0.9">MEDIAN COLD START</text>
+    <text x="42" y="128" class="mono" font-size="24" font-weight="800" fill="#f3f4ff">7.1 ms</text>
+    <text x="150" y="119" class="mono" font-size="11" font-weight="700" fill="#77f2cc">16.2x faster</text>
+    <text x="150" y="135" class="mono" font-size="10" fill="#a9b4ce">vs Python 115.2 ms</text>
+
+    <!-- KPI 2: Binary Footprint -->
+    <rect x="318" y="80" width="274" height="68" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <rect x="318" y="80" width="274" height="3" rx="1.5" fill="#2bd9ff"/>
+    <text x="332" y="100" class="mono" font-size="10" font-weight="700" fill="#2bd9ff" letter-spacing="0.9">MULTI-CALL BINARY</text>
+    <text x="332" y="128" class="mono" font-size="24" font-weight="800" fill="#f3f4ff">2.3 MB</text>
+    <text x="444" y="119" class="mono" font-size="11" font-weight="700" fill="#2bd9ff">zero runtime</text>
+    <text x="444" y="135" class="mono" font-size="10" fill="#a9b4ce">hook·allow·codex·shim</text>
+
+    <!-- KPI 3: Linear Time -->
+    <rect x="608" y="80" width="274" height="68" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <rect x="608" y="80" width="274" height="3" rx="1.5" fill="#77f2cc"/>
+    <text x="622" y="100" class="mono" font-size="10" font-weight="700" fill="#77f2cc" letter-spacing="0.9">COMPLEXITY GUARANTEE</text>
+    <text x="622" y="128" class="mono" font-size="24" font-weight="800" fill="#f3f4ff">O(n)</text>
+    <text x="702" y="119" class="mono" font-size="11" font-weight="700" fill="#77f2cc">DFA regex + parser</text>
+    <text x="702" y="135" class="mono" font-size="10" fill="#a9b4ce">0 ReDoS on 100 KB</text>
+
+    <!-- KPI 4: Real Harness Result -->
+    <rect x="898" y="80" width="274" height="68" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <rect x="898" y="80" width="274" height="3" rx="1.5" fill="#c1adff"/>
+    <text x="912" y="100" class="mono" font-size="10" font-weight="700" fill="#c1adff" letter-spacing="0.9">HARNESS LEAK RATE</text>
+    <text x="912" y="128" class="mono" font-size="24" font-weight="800" fill="#f3f4ff">0 / 60</text>
+    <text x="1024" y="119" class="mono" font-size="11" font-weight="700" fill="#c1adff">vs 8/60 bare</text>
+    <text x="1024" y="135" class="mono" font-size="10" fill="#a9b4ce">McNemar p = 0.0078</text>
+  </g>
+
+  <!-- Main Kinetic Conveyor Spine + Traveling Packets -->
+  <g>
+    <!-- Base rails between stages -->
+    <line x1="170" y1="272" x2="1020" y2="272" stroke="#1e2740" stroke-width="6" stroke-linecap="round"/>
+    <line x1="170" y1="272" x2="1020" y2="272" stroke="url(#spineGrad)" stroke-width="2.5" stroke-linecap="round" class="flowR"/>
+
+    <!-- Arrowheads into each stage -->
+    <polygon points="196,272 186,266 186,278" fill="#ff5a00"/>
+    <polygon points="398,272 388,266 388,278" fill="#ff6bc1"/>
+    <polygon points="600,272 590,266 590,278" fill="#2bd9ff"/>
+    <polygon points="810,272 800,266 800,278" fill="#d8fa82"/>
+    <polygon points="1022,272 1012,266 1012,278" fill="#77f2cc"/>
+
+    <!-- Traveling data packets -->
+    <circle r="4.5" fill="#d8fa82">
+      <animateMotion dur="3.0s" repeatCount="indefinite" path="M170,272 L1018,272"/>
+    </circle>
+    <circle r="3.5" fill="#2bd9ff">
+      <animateMotion dur="3.0s" begin="1.5s" repeatCount="indefinite" path="M170,272 L1018,272"/>
+    </circle>
+  </g>
+
+  <!-- Stage 0: INGRESS HARNESSES (x=28..170) -->
+  <g>
+    <rect x="28" y="168" width="142" height="208" rx="12" fill="#141a2a" stroke="#c1adff" stroke-width="1.6"/>
+    <rect x="28" y="168" width="142" height="28" rx="12" fill="#231c3d"/>
+    <rect x="28" y="184" width="142" height="12" fill="#231c3d"/>
+    <text x="99" y="187" text-anchor="middle" class="mono" font-size="10.5" font-weight="800" fill="#c1adff" letter-spacing="0.9">TOOL INGRESS</text>
+
+    <rect x="40" y="208" width="118" height="32" rx="7" fill="#0d1220" stroke="#3c4760"/>
+    <circle cx="54" cy="224" r="3.5" fill="#c1adff" class="beat1"/>
+    <text x="65" y="228" class="mono" font-size="11" font-weight="700" fill="#f3f4ff">Claude Code</text>
+
+    <rect x="40" y="248" width="118" height="32" rx="7" fill="#0d1220" stroke="#3c4760"/>
+    <circle cx="54" cy="264" r="3.5" fill="#77f2cc" class="beat2"/>
+    <text x="65" y="268" class="mono" font-size="11" font-weight="700" fill="#f3f4ff">Codex CLI</text>
+
+    <rect x="40" y="288" width="118" height="32" rx="7" fill="#0d1220" stroke="#3c4760"/>
+    <circle cx="54" cy="304" r="3.5" fill="#2bd9ff" class="beat3"/>
+    <text x="65" y="308" class="mono" font-size="11" font-weight="700" fill="#f3f4ff">Antigravity</text>
+
+    <rect x="40" y="328" width="118" height="32" rx="7" fill="#0d1220" stroke="#3c4760"/>
+    <circle cx="54" cy="344" r="3.5" fill="#d8fa82" class="beat1"/>
+    <text x="65" y="348" class="mono" font-size="11" font-weight="700" fill="#f3f4ff">PATH Shim</text>
+  </g>
+
+  <!-- GATE 1: SELF-PROTECTION (x=196..374) -->
+  <g>
+    <rect x="196" y="168" width="178" height="208" rx="12" fill="#141a2a" stroke="#ff5a00" stroke-width="1.6"/>
+    <rect x="196" y="168" width="178" height="34" rx="12" fill="#29140e"/>
+    <rect x="196" y="188" width="178" height="14" fill="#29140e"/>
+    <rect x="197" y="169" width="176" height="33" rx="11" fill="url(#hazard)"/>
+    <text x="210" y="190" class="mono" font-size="10.5" font-weight="800" fill="#ff5a00" letter-spacing="0.8">01 · SELF-PROTECT</text>
+
+    <text x="208" y="222" class="sans" font-size="12.5" font-weight="800" fill="#f3f4ff">Control-Plane Lock</text>
+    <text x="208" y="242" class="mono" font-size="9.5" fill="#cbd5e1">· Blocks hook/allow runs</text>
+    <text x="208" y="259" class="mono" font-size="9.5" fill="#cbd5e1">· Protects settings.json</text>
+    <text x="208" y="276" class="mono" font-size="9.5" fill="#cbd5e1">· Guards .claude/plugins</text>
+    <text x="208" y="293" class="mono" font-size="9.5" fill="#cbd5e1">· Decodes \uXXXX escapes</text>
+    <text x="208" y="310" class="mono" font-size="9.5" fill="#cbd5e1">· Reads &amp; board pass</text>
+
+    <rect x="208" y="328" width="154" height="34" rx="7" fill="#29140e" stroke="#ff5a00" stroke-width="1"/>
+    <text x="285" y="343" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffb703">ONE-SHOT OVERRIDE</text>
+    <text x="285" y="356" text-anchor="middle" class="mono" font-size="9.5" fill="#cbd5e1">--control-once SHA256</text>
+  </g>
+
+  <!-- GATE 2: AI-AUTHOR GATE (x=398..576) -->
+  <g>
+    <rect x="398" y="168" width="178" height="208" rx="12" fill="#141a2a" stroke="#ff6bc1" stroke-width="1.6"/>
+    <rect x="398" y="168" width="178" height="34" rx="12" fill="#251326"/>
+    <rect x="398" y="188" width="178" height="14" fill="#251326"/>
+    <text x="412" y="190" class="mono" font-size="10.5" font-weight="800" fill="#ff6bc1" letter-spacing="0.8">02 · AI-AUTHOR</text>
+
+    <text x="410" y="222" class="sans" font-size="12.5" font-weight="800" fill="#f3f4ff">Clean Git Attribution</text>
+    <text x="410" y="242" class="mono" font-size="9.5" fill="#cbd5e1">· commit / tag / merge</text>
+    <text x="410" y="259" class="mono" font-size="9.5" fill="#cbd5e1">· Denies Co-authored-by</text>
+    <text x="410" y="276" class="mono" font-size="9.5" fill="#cbd5e1">· Blocks AI vendor emails</text>
+    <text x="410" y="293" class="mono" font-size="9.5" fill="#cbd5e1">· Inspects -F msg files</text>
+    <text x="410" y="310" class="mono" font-size="9.5" fill="#cbd5e1">· Ignores session --off</text>
+
+    <rect x="410" y="328" width="154" height="34" rx="7" fill="#251326" stroke="#ff6bc1" stroke-width="1"/>
+    <text x="487" y="343" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ff6bc1">CLA-BOT SAFE</text>
+    <text x="487" y="356" text-anchor="middle" class="mono" font-size="9.5" fill="#cbd5e1">You stay sole author</text>
+  </g>
+
+  <!-- GATE 3: SHELL PARSER & TRUST FAST PATH (x=600..786) -->
+  <g>
+    <rect x="600" y="168" width="186" height="208" rx="12" fill="#141a2a" stroke="#2bd9ff" stroke-width="1.6"/>
+    <rect x="600" y="168" width="186" height="34" rx="12" fill="#122836"/>
+    <rect x="600" y="188" width="186" height="14" fill="#122836"/>
+    <text x="614" y="190" class="mono" font-size="10.5" font-weight="800" fill="#2bd9ff" letter-spacing="0.8">03 · SHELL &amp; TRUST</text>
+
+    <text x="612" y="222" class="sans" font-size="12.5" font-weight="800" fill="#f3f4ff">Single-Pass POSIX AST</text>
+    <text x="612" y="242" class="mono" font-size="9.5" fill="#cbd5e1">· Drops pure local readers</text>
+    <text x="612" y="259" class="mono" font-size="9.5" fill="#cbd5e1">· Loopback &amp; own_hosts</text>
+    <text x="612" y="276" class="mono" font-size="9.5" fill="#cbd5e1">· ssh heredocs + loopback</text>
+    <text x="612" y="293" class="mono" font-size="9.5" fill="#cbd5e1">· allow_hosts globs + gh</text>
+    <text x="612" y="310" class="mono" font-size="9.5" fill="#cbd5e1">· Local thebees board pass</text>
+
+    <rect x="612" y="328" width="162" height="34" rx="7" fill="#122836" stroke="#2bd9ff" stroke-width="1"/>
+    <text x="693" y="343" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#2bd9ff">AMBIGUOUS = SCAN ALL</text>
+    <text x="693" y="356" text-anchor="middle" class="mono" font-size="9.5" fill="#cbd5e1">Bash/Zsh/Dash parity</text>
+  </g>
+
+  <!-- GATE 4: IDENTITY SCANNER (x=810..996) -->
+  <g>
+    <rect x="810" y="168" width="186" height="208" rx="12" fill="#141a2a" stroke="#d8fa82" stroke-width="1.6"/>
+    <rect x="810" y="168" width="186" height="34" rx="12" fill="#1b260d"/>
+    <rect x="810" y="188" width="186" height="14" fill="#1b260d"/>
+    <text x="824" y="190" class="mono" font-size="10.5" font-weight="800" fill="#d8fa82" letter-spacing="0.8">04 · IDENTITY SCAN</text>
+
+    <text x="822" y="222" class="sans" font-size="12.5" font-weight="800" fill="#f3f4ff">Multi-View Matcher</text>
+    <text x="822" y="242" class="mono" font-size="9.5" fill="#cbd5e1">· Exact email, name, extra</text>
+    <text x="822" y="259" class="mono" font-size="9.5" fill="#cbd5e1">· URL/HTML/Base64 decode</text>
+    <text x="822" y="276" class="mono" font-size="9.5" fill="#cbd5e1">· Lookalikes &amp; translit</text>
+    <text x="822" y="293" class="mono" font-size="9.5" fill="#cbd5e1">· Contact fields (UA/From)</text>
+    <text x="822" y="310" class="mono" font-size="9.5" fill="#cbd5e1">· Reads scripts &amp; writes</text>
+
+    <rect x="822" y="328" width="162" height="34" rx="7" fill="#1b260d" stroke="#d8fa82" stroke-width="1"/>
+    <text x="903" y="343" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#d8fa82">ONLY YOUR IDENTITY</text>
+    <text x="903" y="356" text-anchor="middle" class="mono" font-size="9.5" fill="#cbd5e1">Others pass untouched</text>
+  </g>
+
+  <!-- Stage 5: DECISION ROUTER (x=1022..1172) -->
+  <g>
+    <rect x="1022" y="168" width="150" height="208" rx="12" fill="#141a2a" stroke="#77f2cc" stroke-width="1.6"/>
+    <rect x="1022" y="168" width="150" height="28" rx="12" fill="#122b26"/>
+    <rect x="1022" y="184" width="150" height="12" fill="#122b26"/>
+    <text x="1097" y="187" text-anchor="middle" class="mono" font-size="10.5" font-weight="800" fill="#77f2cc" letter-spacing="0.9">DECISION</text>
+
+    <!-- ALLOW -->
+    <rect x="1034" y="208" width="126" height="44" rx="8" fill="#122b26" stroke="#77f2cc" stroke-width="1.3"/>
+    <circle cx="1049" cy="224" r="4" fill="#77f2cc" class="beat1"/>
+    <text x="1060" y="228" class="mono" font-size="11.5" font-weight="800" fill="#77f2cc">ALLOW</text>
+    <text x="1046" y="244" class="mono" font-size="9.2" fill="#cbd5e1">exit 0 · log kind</text>
+
+    <!-- ASK -->
+    <rect x="1034" y="262" width="126" height="44" rx="8" fill="#2c2210" stroke="#ffb703" stroke-width="1.3"/>
+    <circle cx="1049" cy="278" r="4" fill="#ffb703" class="beat2"/>
+    <text x="1060" y="282" class="mono" font-size="11.5" font-weight="800" fill="#ffb703">ASK</text>
+    <text x="1046" y="298" class="mono" font-size="9.2" fill="#cbd5e1">fuzzy / contact</text>
+
+    <!-- DENY -->
+    <rect x="1034" y="316" width="126" height="44" rx="8" fill="#29140e" stroke="#ff5a00" stroke-width="1.3"/>
+    <circle cx="1049" cy="332" r="4" fill="#ff5a00" class="beat3"/>
+    <text x="1060" y="336" class="mono" font-size="11.5" font-weight="800" fill="#ff5a00">DENY</text>
+    <text x="1046" y="352" class="mono" font-size="9.2" fill="#cbd5e1">exact / --codex</text>
+  </g>
+
+  <!-- Feedback Loop & Fail-Closed Trapdoor Strip (y=392..446) -->
+  <g>
+    <!-- Approval Memory + Scoped Exceptions -->
+    <rect x="28" y="392" width="758" height="54" rx="10" fill="#141a2a" stroke="#77f2cc" stroke-width="1.2"/>
+    <rect x="40" y="405" width="134" height="28" rx="6" fill="#122b26" stroke="#77f2cc" stroke-width="1"/>
+    <text x="107" y="423" text-anchor="middle" class="mono" font-size="10" font-weight="800" fill="#77f2cc">APPROVAL MEMORY</text>
+    <text x="188" y="416" class="mono" font-size="10.5" fill="#f3f4ff">PostToolUse records approved ASK calls as salted HMACs (approvals.json)</text>
+    <text x="188" y="434" class="mono" font-size="10" fill="#a9b4ce">Owner-only exceptions: ! whoami-guard-allow --host / --email / --session / --clear</text>
+
+    <!-- Animated return connector from Decision Router into Approval Memory -->
+    <path d="M1097,376 L1097,384 L798,384 L798,419 L788,419" fill="none" stroke="#77f2cc" stroke-width="2" class="flowL"/>
+    <polygon points="786,419 794,414 794,424" fill="#77f2cc"/>
+
+    <!-- Fail-Closed Trapdoor -->
+    <rect x="810" y="392" width="362" height="54" rx="10" fill="#29140e" stroke="#ff5a00" stroke-width="1.4"/>
+    <rect x="811" y="393" width="360" height="52" rx="9" fill="url(#hazard)"/>
+    <text x="826" y="414" class="mono" font-size="10.5" font-weight="800" fill="#ff5a00" letter-spacing="0.7">FAIL-CLOSED TRAPDOOR</text>
+    <text x="826" y="433" class="mono" font-size="10" fill="#f3f4ff">onFailure: "block" · bad JSON / crash -&gt; DENY</text>
+  </g>
+
+  <!-- Bottom Band: Left = Cold-Start Benchmark Bars, Right = Trust Boundary Matrix (y=462..560) -->
+  <g>
+    <!-- Benchmark Card (x=28..640) -->
+    <rect x="28" y="462" width="612" height="98" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <text x="44" y="482" class="mono" font-size="10.5" font-weight="800" fill="#d8fa82" letter-spacing="0.8">COLD-START BENCHMARK (MEDIAN MS · LOWER IS FASTER)</text>
+    <text x="624" y="482" text-anchor="end" class="mono" font-size="9.5" fill="#a9b4ce">OS fork/exec floor: 4.4 ms</text>
+
+    <!-- Row 1: git status allow -->
+    <text x="44" y="505" class="mono" font-size="10" fill="#cbd5e1">git status allow</text>
+    <rect x="172" y="494" width="380" height="12" rx="4" fill="#1e2740"/>
+    <rect x="172" y="494" width="23" height="12" rx="4" fill="url(#limeBar)"/>
+    <text x="202" y="504" class="mono" font-size="10" font-weight="700" fill="#d8fa82">7.1 ms</text>
+    <text x="560" y="504" class="mono" font-size="10" fill="#a9b4ce">115.2 ms py</text>
+
+    <!-- Row 2: curl email deny -->
+    <text x="44" y="527" class="mono" font-size="10" fill="#cbd5e1">curl email deny</text>
+    <rect x="172" y="516" width="356" height="12" rx="4" fill="#1e2740"/>
+    <rect x="172" y="516" width="30" height="12" rx="4" fill="url(#limeBar)"/>
+    <text x="209" y="526" class="mono" font-size="10" font-weight="700" fill="#d8fa82">9.1 ms</text>
+    <text x="560" y="526" class="mono" font-size="10" fill="#a9b4ce">108.1 ms py</text>
+
+    <!-- Row 3: PostToolUse fast path -->
+    <text x="44" y="549" class="mono" font-size="10" fill="#cbd5e1">PostToolUse hook</text>
+    <rect x="172" y="538" width="334" height="12" rx="4" fill="#1e2740"/>
+    <rect x="172" y="538" width="26" height="12" rx="4" fill="url(#limeBar)"/>
+    <text x="205" y="548" class="mono" font-size="10" font-weight="700" fill="#d8fa82">7.8 ms</text>
+    <text x="560" y="548" class="mono" font-size="10" fill="#a9b4ce">101.2 ms py</text>
+
+    <!-- Trust Boundary Card (x=656..1172) -->
+    <rect x="656" y="462" width="516" height="98" rx="10" fill="#141a2a" stroke="#2d354c" stroke-width="1.2"/>
+    <text x="672" y="482" class="mono" font-size="10.5" font-weight="800" fill="#2bd9ff" letter-spacing="0.8">NETWORK TRUST BOUNDARIES</text>
+
+    <rect x="672" y="492" width="148" height="24" rx="6" fill="#122b26" stroke="#77f2cc" stroke-width="1"/>
+    <text x="746" y="508" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#77f2cc">LOOPBACK · LOCAL</text>
+    <text x="832" y="508" class="mono" font-size="10" fill="#cbd5e1">127.0.0.1 / [::1] / localhost -&gt; pass (no -L/-x)</text>
+
+    <rect x="672" y="522" width="148" height="24" rx="6" fill="#122836" stroke="#2bd9ff" stroke-width="1"/>
+    <text x="746" y="538" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#2bd9ff">OWN &amp; ALLOW HOSTS</text>
+    <text x="832" y="538" class="mono" font-size="10" fill="#cbd5e1">corp globs, CIDR, ssh heredocs -&gt; strict pass</text>
+
+    <!-- Animated scan pulse along bottom of Trust card -->
+    <rect x="672" y="551" width="484" height="4" rx="2" fill="#1e2740"/>
+    <rect x="672" y="551" width="52" height="4" rx="2" fill="#2bd9ff" class="scanBar"/>
+  </g>
+
+  <!-- Quiet footer provenance -->
+  <text x="28" y="573" class="mono" font-size="9.5" fill="#48557a">github.com/STRML/whoami-guard  ·  MIT License  ·  14/14 parity + 7/7 unit tests passing</text>
+  <text x="1172" y="573" text-anchor="end" class="mono" font-size="9.5" fill="#48557a">logs matched kinds only (~/.egress-guard/log.jsonl) — never values</text>
+</svg>
