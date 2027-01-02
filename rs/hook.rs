@@ -72,7 +72,7 @@ const GIT_VALUES: &[&str] = &[
     "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source",
 ];
 const GIT_RUNS: &[&str] = &["config", "bisect", "filter-branch", "submodule"];
-const BOARD_VERBS: &[&str] = &["send", "notes", "state"];
+const BOARD_VERBS: &[&str] = &["send", "notes", "state", "queens"];
 const SHOW_OPTIONS: &[&str] = &["--list", "--help", "-h"];
 const INERT_KEYS: &[&str] = &["description", "justification"];
 const GH_REMEMBER: &[&str] = &[
@@ -772,10 +772,30 @@ fn is_board_post(pipeline: &[Stage], k: usize) -> bool {
         return false;
     }
     let mut idx = 1;
-    while idx < stage.words.len()
-        && (stage.words[idx].starts_with("--json") || stage.words[idx].starts_with("--room"))
-    {
-        idx += if stage.words[idx] == "--room" { 2 } else { 1 };
+    while idx < stage.words.len() {
+        let w = stage.words[idx].as_str();
+        if w == "--json" || w.starts_with("--json=") {
+            idx += 1;
+        } else if matches!(w, "--room" | "--as") {
+            idx += 2;
+        } else if w.starts_with("--room=") || w.starts_with("--as=") {
+            idx += 1;
+        } else if w == "--url" {
+            let Some(u) = stage.words.get(idx + 1) else {
+                return false;
+            };
+            if !scan::is_loopback_url_str(u) {
+                return false;
+            }
+            idx += 2;
+        } else if let Some(u) = w.strip_prefix("--url=") {
+            if !scan::is_loopback_url_str(u) {
+                return false;
+            }
+            idx += 1;
+        } else {
+            break;
+        }
     }
     let rest = stage.words.get(idx..).unwrap_or(&[]);
     let bf_re = BOARD_FILE.get_or_init(|| Regex::new(r"(?s)^(?:--b|[-{$].*--b)").unwrap());

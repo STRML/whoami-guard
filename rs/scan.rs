@@ -50,7 +50,7 @@ const LOGIN_TOOLS: &[&str] = &["ssh", "scp", "sftp", "rsync"];
 const REMOTE_SAFE_CMDS: &[&str] = &[
     "uptime", "hostname", "uname", "whoami", "id", "date", "ps", "free", "sysctl", "sw_vers",
     "vm_stat", "true", "false", "tee", "cd", "launchctl", "systemctl", "sleep", "pgrep", "pkill",
-    "lsof",
+    "lsof", "xcrun",
 ];
 const SAFE_SSH_O_KEYS: &[&str] = &[
     "connecttimeout", "batchmode", "stricthostkeychecking", "serveraliveinterval",
@@ -619,6 +619,16 @@ fn network_re() -> &'static Regex {
     })
 }
 
+fn xml_ns_uri_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)https?://(?:schemas\.openxmlformats\.org|www\.w3\.org|schemas\.microsoft\.com|purl\.org)/[^\s'"<>]*"#,
+        )
+        .unwrap()
+    })
+}
+
 fn has_network(text: &str) -> bool {
     let maybe_net = contains_ascii_ci(text, "curl")
         || contains_ascii_ci(text, "wget")
@@ -647,7 +657,23 @@ fn has_network(text: &str) -> bool {
         || text.contains("://")
         || text.contains("/dev/tcp/")
         || text.contains("/dev/udp/");
-    (maybe_net && network_re().is_match(text)) || publishes(text)
+    if maybe_net {
+        let stripped;
+        let check = if contains_ascii_ci(text, "schemas.openxmlformats.org")
+            || contains_ascii_ci(text, "www.w3.org")
+            || contains_ascii_ci(text, "schemas.microsoft.com")
+            || contains_ascii_ci(text, "purl.org")
+        {
+            stripped = xml_ns_uri_re().replace_all(text, " ");
+            stripped.as_ref()
+        } else {
+            text
+        };
+        if network_re().is_match(check) {
+            return true;
+        }
+    }
+    publishes(text)
 }
 
 fn network_code_re() -> &'static Regex {
@@ -733,6 +759,13 @@ fn has_subst(text: &str) -> bool {
         || text.contains("/dev/tcp/")
         || text.contains("/dev/udp/")
         || sets_variable(text)
+}
+
+pub fn is_loopback_url_str(raw: &str) -> bool {
+    match urlsplit_hostname(raw) {
+        Ok(Some(h)) => is_loopback_host(&h),
+        _ => false,
+    }
 }
 
 fn is_loopback_host(h: &str) -> bool {
@@ -1206,6 +1239,7 @@ pub fn forge_cut(text: &str) -> String {
     let mut cmd = true;
     let mut gh = false;
     let mut want = false;
+    let mut want_head = false;
     let mut val = false;
     let mut words: Vec<String> = Vec::new();
     let mut non_github_host = false;
@@ -1226,6 +1260,7 @@ pub fn forge_cut(text: &str) -> String {
             cmd = true;
             gh = false;
             want = false;
+            want_head = false;
             val = false;
             expect_hostname = false;
             words.clear();
@@ -1233,6 +1268,7 @@ pub fn forge_cut(text: &str) -> String {
         end = m_end;
         let tok = &text[m_start..m_end];
         let mut start_opt: Option<usize> = None;
+        let mut head_opt: Option<usize> = None;
         if cmd {
             if let Some((lhs, rhs)) = tok.split_once('=') {
                 if !lhs.is_empty() && lhs.chars().all(is_word_char) {
@@ -1267,6 +1303,9 @@ pub fn forge_cut(text: &str) -> String {
             if want {
                 start_opt = Some(m_start);
                 want = false;
+            } else if want_head {
+                head_opt = Some(m_start);
+                want_head = false;
             } else if val {
                 val = false;
             } else if tok == "--hostname" {
@@ -1277,6 +1316,19 @@ pub fn forge_cut(text: &str) -> String {
                 if !h.is_empty() && h != "github.com" {
                     non_github_host = true;
                 }
+            } else if words.first().map(|s| s.as_str()) == Some("pr")
+                && (tok == "--head" || tok == "-H")
+            {
+                want_head = true;
+            } else if words.first().map(|s| s.as_str()) == Some("pr")
+                && tok.starts_with("--head=")
+            {
+                head_opt = Some(m_start + 7);
+            } else if words.first().map(|s| s.as_str()) == Some("pr")
+                && tok.starts_with("-H")
+                && tok.len() > 2
+            {
+                head_opt = Some(m_start + 2);
             } else if tok.starts_with('-') && !tok.starts_with("-R") && !tok.starts_with("--repo") {
                 val = !tok.contains('=') && !GH_FLAGS.contains(&tok);
             } else if tok == "-R" || tok == "--repo" {
@@ -1306,6 +1358,21 @@ pub fn forge_cut(text: &str) -> String {
                         if let Some(g) = cap.get(1) {
                             spans.push((m_start + g.start(), m_start + g.end()));
                         }
+                    }
+                }
+            }
+            if let Some(st) = head_opt {
+                let slice = &text[st..m_end];
+                let q = if slice.starts_with(['\'', '"']) { 1 } else { 0 };
+                let inner = &slice[q..];
+                if let Some(colon) = inner.find(':') {
+                    let owner = &inner[..colon];
+                    let branch = inner[colon + 1..].trim_end_matches(['\'', '"']);
+                    if !owner.is_empty()
+                        && !branch.is_empty()
+                        && owner.chars().all(|c| is_word_char(c) || c == '-')
+                    {
+                        spans.push((st + q, st + q + colon));
                     }
                 }
             }
@@ -2260,8 +2327,9 @@ fn sed_safety(argv: &[String]) -> bool {
 fn is_local_thebees(argv: &[String]) -> bool {
     const BOARD_LOCAL_VERBS: &[&str] = &[
         "send", "notes", "state", "poll", "tail", "roster", "verdicts", "rooms", "inbox", "search",
-        "stats", "board", "wait", "thread",
+        "stats", "board", "wait", "thread", "queens",
     ];
+    const GLOBAL_VALUED_FLAGS: &[&str] = &["--room", "--as", "--id", "--config", "--format"];
     let mut i = 1;
     let mut saw_verb = false;
     while i < argv.len() {
@@ -2287,6 +2355,10 @@ fn is_local_thebees(argv: &[String]) -> bool {
                 return false;
             }
             i += 1;
+            continue;
+        }
+        if !saw_verb && GLOBAL_VALUED_FLAGS.contains(&tok.as_str()) {
+            i += 2;
             continue;
         }
         if !saw_verb && !tok.starts_with('-') {
@@ -3949,5 +4021,46 @@ mod tests {
             forge_cut("GH_HOST=ghe.example gh repo view jankowalski/demo"),
             "GH_HOST=ghe.example gh repo view jankowalski/demo"
         );
+        assert_eq!(
+            forge_cut("gh pr create --head jankowalski:feat-branch --title 'Fix'"),
+            "gh pr create --head owner:feat-branch --title 'Fix'"
+        );
+        assert_eq!(
+            forge_cut("gh pr create --head=jankowalski:feat-branch --title 'Fix'"),
+            "gh pr create --head=owner:feat-branch --title 'Fix'"
+        );
+        assert_eq!(
+            forge_cut("GH_HOST=ghe.example gh pr create --head jankowalski:feat"),
+            "GH_HOST=ghe.example gh pr create --head jankowalski:feat"
+        );
+    }
+
+    #[test]
+    fn mined_override_patterns_fixed() {
+        let ident = test_ident();
+        // thebees queens + global flags before verb
+        assert!(scan_bash(
+            &ident,
+            "thebees --room demo --as jan queens send --id jankowalski:demo 'Jan Kowalski status'"
+        )
+        .is_empty());
+        // xcrun on configured own_host
+        assert!(scan_bash(
+            &ident,
+            "ssh build.corp.example 'xcrun simctl terminate booted com.jankowalski.app'"
+        )
+        .is_empty());
+        // Inert XML namespace URI in local python script must not trigger network scan
+        assert!(scan_bash(
+            &ident,
+            "python3 -c \"ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'; author = 'Jan Kowalski'\""
+        )
+        .is_empty());
+        // Real curl to an XML namespace URL STILL triggers scan
+        assert!(!scan_bash(
+            &ident,
+            "curl -A 'Jan Kowalski' http://www.w3.org/2000/svg"
+        )
+        .is_empty());
     }
 }
