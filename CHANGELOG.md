@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Native Rust binary (`whoami-guard`, multi-call):**
+  - Rewrote the full runtime (`hook`, `allow`, `codex`, `shim`, `scan`, `shell`, `fuzzy`, `ownhost`, `control`) as a
+    single ~2.3 MB static Rust binary (`Cargo.toml`, `rs/*.rs`) dispatched by `argv[0]` (`whoami-guard-hook`,
+    `whoami-guard-allow`, `whoami-guard-codex`, `whoami-guard-shim`) or subcommand (`hook|allow|codex|shim`).
+  - Uses linear-time finite-automata regexes (`regex` crate) + hand-written single-pass O(n) scanners (immune to
+    catastrophic backtracking) and zero-regex fast-path prefilters on local commands.
+  - Cold-start speedup vs Python (`bench/bench_native.py`): **17.8×** on `git status` allow (`6.2 ms` vs `111 ms`,
+    p95 `8.25 ms` vs `406 ms`), **15.8×** on loopback `curl`, **16.2×** on `PostToolUse`, **10.6×** on email deny;
+    100% differential parity verified against the Python reference (`tests/test_rust_parity.py`,
+    `tests/test_rust_full_diff.py`).
+  - Build & install locally with `scripts/install-native.sh`.
 - Self-protection reads the command line as a shell does (`shell.py`), not by pattern:
   - `thebees send`, `notes` and `state` may mention the controls in a message. Commands, substitutions and redirections
     around the message are still checked, and so is a message when `thebees` is redefined or its output is piped

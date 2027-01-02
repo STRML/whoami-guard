@@ -47,7 +47,14 @@ because they cannot tell your address from anyone else's.
 
 ## Install
 
-**Quickest: [uv](https://docs.astral.sh/uv/)**, which brings its own Python, so you do not need one installed.
+**Fastest: native Rust binary (~2.3 MB, ~6 ms cold start, zero Python runtime, linear-time regex):**
+
+```sh
+cargo build --release
+./scripts/install-native.sh   # installs ~/.local/bin/whoami-guard + symlinks for hook, allow, codex, shim
+```
+
+**Python via [uv](https://docs.astral.sh/uv/)**, which brings its own Python, so you do not need one installed.
 
 ```sh
 # 1. install uv (once)
