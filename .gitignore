@@ -16,3 +16,4 @@ bench/out/*.json
 !bench/out/heldout-*.json
 .env
 .env.*
+target/

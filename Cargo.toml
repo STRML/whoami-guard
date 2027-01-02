@@ -1,0 +1,30 @@
+[package]
+name = "whoami-guard"
+version = "0.3.0"
+edition = "2024"
+description = "Fast native PreToolUse hook for Claude Code, Codex, and Antigravity that stops coding agents from sending your identity to outside services."
+license = "MIT"
+
+[lib]
+name = "whoami_guard"
+path = "rs/lib.rs"
+
+[[bin]]
+name = "whoami-guard"
+path = "rs/main.rs"
+
+[dependencies]
+base64 = "0.22"
+regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl", "unicode-gencat"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
