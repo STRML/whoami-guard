@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Self-protection reads the command line as a shell does (`shell.py`), not by pattern:
+  - `thebees send`, `notes` and `state` may mention the controls in a message. Commands, substitutions and redirections
+    around the message are still checked, and so is a message when `thebees` is redefined or its output is piped
+    into code.
+  - Now denied: a control printed into an interpreter (`echo ... | bash`, `| xargs rm`), run as an `if` / `while`
+    condition, hidden behind a comment, a here-string, a shift (`$((1<<x))`) or an indented heredoc delimiter, and
+    writes through `find -fprint`, `sort -o`, `uniq`, `xxd -r`, `git -c` and `git config`; or run from arithmetic
+    (`$((1 #$(...)`, `a[0;cat <<'x'`, `test -v 'a[$(...)]'`), where `#`, `<<` and quotes mean something else.
+  - The `description` and `justification` of a call are not checked; they never run.
+- Leaks that passed the scan, now blocked: a command after a comment with an apostrophe (`ls # don't`), after an
+  unfinished heredoc beside an own-host `ssh` / `scp`, after `\&&` or `\>&`, in a `$(...)` of a heredoc body or of
+  a subscript or `$((...))` with a `#` or `<<` in it, and in `{ echo ...; } | bash`.
+- 100 KB inputs that took seconds to check (a long word, `>` or `--author=` repeated, `git -c a -c b ...`) now take
+  milliseconds: the slow patterns and the standard library's `shlex` are replaced by single passes.
 - Fewer false alarms on local commands and own hosts:
   - A shell segment that only reads (`grep`, `rg`, `cat`, `sed`, `ls`, `ssh -G`, read-only `find`, ...) or performs
     pure local filesystem ops (`cp`, `mv`, `mkdir`, `rm`, local-to-local `rsync`) is not network, whatever its

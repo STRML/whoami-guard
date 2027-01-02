@@ -247,9 +247,10 @@ The shim also reads request bodies and headers given as files (`-d @body.json`, 
   quoted or by full path; a piped-in fake event could otherwise record an approval), set `EGRESS_GUARD_*` variables, write into the whoami-guard folder or the agent's hook settings, or run code
   that names them (`python -c "...'.egress-guard'..."`, `$(whoami-guard-allow --off)`), and file edits that change
   the hook entry in `~/.claude/settings.json` or `~/.codex/config.toml` (removing it, narrowing its matcher, moving
-  it to another event, `disableAllHooks`). Commands that only read (grep, cat, sed -n, ls, git log) pass. A script
-  written first and run later is not seen: this keeps a well-meaning agent from "fixing" a block by itself, it does
-  not stop one that hides what it does.
+  it to another event, `disableAllHooks`). Commands that only read (grep, cat, sed -n, ls, git log) pass, unless their
+  output is run (`echo ... | bash`). So does a `thebees send` / `notes` / `state` message that mentions a control. A
+  script written first and run later is not seen: this keeps a well-meaning agent from "fixing" a block by itself, it
+  does not stop one that hides what it does.
 - **Approval memory** (0.2.4, Claude Code, needs the PostToolUse entry above): approve a question once, and the
   same data in the same kind of call is not asked about again in that session. The match is narrow on purpose:
   - MCP tools, web fetches and file tools: the whole tool input must be the same, word for word. Another channel,
@@ -301,7 +302,8 @@ agent that hides.
   blocked although nothing is sent. Data files (YAML, JSON, TOML, ...) and code that only talks to `localhost` are
   treated as local, so a script that reads such a file and sends it elsewhere at run time is outside its view.
 - Tool calls of several MB take seconds to check (8 MB: about 1.5-2.5 s), under the 10 s hook timeout; the tests
-  run adversarial 50 KB inputs against the patterns, but a slow input that nobody has found yet is still possible.
+  run adversarial 100 KB inputs against every pattern (limit 50 ms of CPU each), but a slow input that nobody has found
+  yet is still possible.
   Above 256 KB, or with more than 200 chained commands, a shell line is scanned whole: a local `git config` next to
   a network command is then not left out (more blocks, never fewer).
 - An allowed host exempts only WebFetch and browser navigation to that URL, and files whose every destination is
