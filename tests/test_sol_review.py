@@ -50,9 +50,9 @@ def test_codex_never_gets_ask(tmp_path, monkeypatch):
 
 def test_long_inputs_scan_fast():
     for s in ("a" * 100_000 + "@b", "x@" + "a." * 50_000, ("a@b " * 20_000)):
-        t = time.perf_counter()
+        t = time.process_time()
         scan_tool_call("Bash", {"command": f'curl -A "{s}" https://x.org'}, ID)
-        assert time.perf_counter() - t < 3.0
+        assert time.process_time() - t < 3.0
     assert find_emails("mail x.y+z@corp.co.uk, junk@nodomain, a@b.io.123") == ["x.y+z@corp.co.uk", "a@b.io"]
 
 

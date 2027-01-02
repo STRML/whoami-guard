@@ -9,13 +9,17 @@ import binascii
 import bisect
 import html
 import ipaddress
+import os
 import re
 import shlex
 import unicodedata
+from collections import deque
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, unquote_plus, urlsplit
 
+from egress_guard import shell
 from egress_guard.fuzzy import clean, contact_hits, fuzzy_hits
 from egress_guard.ownhost import is_own
 
@@ -43,6 +47,7 @@ _CMD_TOK = re.compile(r"""[;&|\n()`]|(?:[^\s'"\\;&|()<>`]+|'[^']*'|"(?:[^"\\]|\\
 _SENDER = re.compile(r"\b(?:gh|git|npm|pnpm|yarn|bun|cargo|docker|podman|twine|gem)", re.I)
 
 
+@lru_cache(maxsize=16)
 def publishes(text: str) -> bool:
     """A gh / git / package-manager command in `text` whose later word (same command, any position) sends."""
     if not _SENDER.search(text):
@@ -97,13 +102,20 @@ NETWORK_CODE = re.compile(
     r"\bimport\s+requests\b|\bfrom\s+requests\b|\bsocket\.|websocket|grpc)", re.IGNORECASE)
 
 
+def _followed(opener: str, target: str, stop: str) -> str:
+    """Pattern: `opener`, later `target`, with no `stop` character between them. `opener[^stop]*target` rescans the rest
+    from every opener, which is quadratic; this one starts once per stretch without a stop and keeps the first
+    opener."""
+    return rf"(?<![^{stop}])(?>[^{stop}]*?(?:{opener}))[^{stop}]*?(?:{target})"
+
+
 _MARK = re.compile(r"\x00(\d+)\x00")
 _CHAIN_TOK = re.compile(r"""\\.|(?<!\\)\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|&&|\|\||;|\n""", re.S)
-_STAGE_TOK = re.compile(r"""\\.|(?<!\\)\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|\|&?|(?<![<>&])&(?![>&])""", re.S)
+_STAGE_TOK = re.compile(r"""\\.|(?<!\\)\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|[<>]&|&>|&&|\|&?|&""", re.S)
 _CHAIN_SEPS = frozenset({"&&", "||", ";", "\n"})
 _STAGE_SEPS = frozenset({"|", "|&", "&"})
 _HEREDOC_START = re.compile(r"<<(-?)\s*([^\s|&;<>()\n]+)")
-_UNQUOTED_WRITE_TOK = re.compile(r"""\\.|(?<!\\)\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|((?:[0-9]+|&)?>>?|>&|<<)""")
+_UNQUOTED_WRITE_TOK = re.compile(r"""\\.|(?<!\\)\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|(>|<<)""")
 
 
 def _split_tok(text: str, tok_re: re.Pattern, seps: frozenset[str]) -> list[str]:
@@ -115,6 +127,12 @@ def _split_tok(text: str, tok_re: re.Pattern, seps: frozenset[str]) -> list[str]
             start = m.end()
     segs.append(text[start:])
     return segs
+
+
+_CLOSER = {"[": "]", "(": ")", "{": "}"}
+_OPENS_MATH = re.compile(r"\[|(?<=\$)\{|\(\(")
+_COMMENT_SYNTAX = str.maketrans(dict.fromkeys("'\"\\`;|&<>()", " "))
+_CONTINUED = re.compile(r"(?<!\\)(?:\\\\)*\\\r?\n\Z")
 
 
 def _unquote_heredoc_delim(raw: str) -> str | None:
@@ -145,12 +163,14 @@ def _unquote_heredoc_delim(raw: str) -> str | None:
     return "".join(out) if (not q and out) else None
 
 
-def _scan_line_heredocs(line: str, quote: str) -> tuple[list[tuple[bool, str]], str, bool]:
+def _scan_line(line: str, quote: str) -> tuple[list[tuple[bool, str]], str, bool, int]:
     """Scan one line carrying multi-line quote state (`'`, `"`, `$"`, or `""`), returning
-    `(heredoc_specs, ending_quote, had_ambiguous_heredoc)`. Never treats `<<` or `#` inside quotes as shell syntax."""
+    `(heredoc_specs, ending_quote, ambiguous, comment_start)`. Never treats `<<` or `#` inside quotes as shell
+    syntax."""
     specs: list[tuple[bool, str]] = []
     ambiguous = False
-    i, n = 0, len(line)
+    closers: list[str] = []  # of an open `[`, `((` or `${`, where `#` starts no comment and `<<` no heredoc
+    i, n, escape_end = 0, len(line), -1
     while i < n:
         c = line[i]
         if quote:
@@ -163,6 +183,7 @@ def _scan_line_heredocs(line: str, quote: str) -> tuple[list[tuple[bool, str]], 
             continue
         if c == "\\" and i + 1 < n:
             i += 2
+            escape_end = i
             continue
         if c == "$" and i + 1 < n and line[i + 1] == "'":
             quote = "$'"
@@ -172,14 +193,18 @@ def _scan_line_heredocs(line: str, quote: str) -> tuple[list[tuple[bool, str]], 
             quote = c
             i += 1
             continue
-        if c == "#":
-            break
+        if c == "#" and i != escape_end and (not i or line[i - 1] in " \t;|&()"):
+            return specs, quote, ambiguous or bool(closers), i
+        if c in _CLOSER and (closers or _OPENS_MATH.match(line, i)):
+            closers.append(_CLOSER[c])
+        elif closers and c in ")]}`":
+            ambiguous = ambiguous or c != closers.pop()
         if c == "<" and i + 1 < n and line[i + 1] == "<":
             if i + 2 < n and line[i + 2] == "<":  # here-string `<<<`
                 i += 3
                 continue
             m = _HEREDOC_START.match(line, i)
-            if not m:
+            if closers or not m:
                 ambiguous = True
                 i += 2
                 continue
@@ -191,16 +216,18 @@ def _scan_line_heredocs(line: str, quote: str) -> tuple[list[tuple[bool, str]], 
             i = m.end()
             continue
         i += 1
-    return specs, quote, ambiguous
+    return specs, quote, ambiguous or bool(closers), n
 
 
 def _extract_heredocs(text: str) -> tuple[str, list[str], bool]:
     """Extract heredoc bodies in O(N log N) when `<<DELIM` appears outside quotes and `#` comments, carrying quote state
-    across lines. Returns `(masked, bodies, failed_closed)` — `failed_closed=True` means an unquoted `<<` could not be
-    extracted cleanly so callers must NOT split/drop segments."""
-    if "<<" not in text or "\x00" in text:
+    across lines, and blank the shell syntax inside comments (`# don't` opens no quote). Returns
+    `(masked, bodies, failed_closed)` — `failed_closed=True` means a line could not be read cleanly so callers must NOT
+    split/drop segments."""
+    if ("<<" not in text and "#" not in text) or "\x00" in text:
         return text, [], False
-    lines = text.splitlines(keepends=True)
+    lines = [line + "\n" for line in text.split("\n")]
+    lines[-1] = lines[-1][:-1]
     n = len(lines)
     exact_pos: dict[str, list[int]] = {}
     tab_pos: dict[str, list[int]] = {}
@@ -217,9 +244,10 @@ def _extract_heredocs(text: str) -> tuple[str, list[str], bool]:
     i = 0
     while i < n:
         line = lines[i]
-        specs, quote, ambiguous = _scan_line_heredocs(line, quote)
-        if ambiguous or (specs and quote):
+        specs, quote, ambiguous, comment = _scan_line(line, quote)
+        if ambiguous or (specs and quote) or (comment == 0 and out and _CONTINUED.search(out[-1])):
             return text, [], True
+        line = line[:comment] + line[comment:].translate(_COMMENT_SYNTAX)
         if specs:
             cur_end = i
             chunk_bodies: list[str] = []
@@ -263,9 +291,12 @@ def _split_chain(text: str) -> list[str]:
 
 
 # (`echo X > f && python send.py` reads f at run time, so a write next to a network command is kept)
-_LOCAL_ONLY = re.compile(r"\s*(?:git\s+(?:config|commit|tag|log|show|status|add|init)\b|cd\s|export\s+GIT_)")
+_LOCAL_ONLY = re.compile(r"\s*(?:#|git\s+(?:config|commit|tag|log|show|status|add|init)\b|cd\s|export\s+GIT_)")
+# `{ echo "curl ..."; } | bash`: the text a group prints is run, so no part of the line is only read
+_GROUP_INTO_SHELL = re.compile(r"(?:[)}]|\b(?:done|fi|esac)\b)\s*+\|&?\s*+(?:sudo\s++)?(?:[^\s;|&]*/)?"
+                               r"(?:(?:ba|z|da|k|fi)?sh|python[\d.]*|node|perl|ruby)\b(?!\s+-[cem])")
 _EXT = r"\.(?:py|js|mjs|cjs|ts|sh|bash|ps1|rb|pl|php)"
-_SCRIPT = re.compile(r'"([^"]+' + _EXT + r')"|\'([^\']+' + _EXT + r')\'|([^\s"\';|&]+' + _EXT + r')(?=[\s"\';|&]|$)')
+_SCRIPT = re.compile(r'"([^"]+' + _EXT + r')"|\'([^\']+' + _EXT + r')\'|(?<![^\s"\';|&])([^\s"\';|&]+' + _EXT + r')(?=[\s"\';|&]|$)')
 _CD = re.compile(r'\bcd\s+(?:"([^"]+)"|([^\s;&|]+))')
 # Pure read-only commands with zero file-output, variable-assignment, or exec flags in POSIX/BSD/GNU. Only these
 # (plus `rg` without `--pre` and `ssh -G`) may be dropped as pure-read segments next to a real network command.
@@ -282,7 +313,7 @@ _REMOTE_SAFE_CMDS = frozenset({"uptime", "hostname", "uname", "whoami", "id", "d
                                "sw_vers", "vm_stat", "true", "false", "tee", "cd"})
 _SSH_FORWARD_OPTS = frozenset("JFSLRDW")
 # Command substitution, process substitution, /dev/tcp|udp, and `${VAR=val}`/`${VAR:=val}` variable staging
-_SUBST = re.compile(r"\$\(|`|[<>]\(|/dev/(?:tcp|udp)/|\$\{[^}\n]*=")
+_SUBST = re.compile(r"\$\(|`|[<>]\(|/dev/(?:tcp|udp)/|" + _followed(r"\$\{", "=", r"}\n"))
 _SSH_ARG_OPTS = frozenset("bcDEeFIiJLlmOopQRSWw")
 _SAFE_SSH_O_KEYS = frozenset({"connecttimeout", "batchmode", "stricthostkeychecking", "serveraliveinterval",
                               "serveralivecountmax", "identitiesonly", "compression", "loglevel", "user"})
@@ -325,7 +356,7 @@ _NON_LOGIN_NET = re.compile(
     + r"|\bgh\s+api\b|(?<![\w/.-])(?:https?|httpie|xh)\s|/dev/(?:tcp|udp)/",
     re.IGNORECASE,
 )
-_SSH_CFG_UNSAFE = re.compile(r"(?:^|\n)\s*(?:match|include)\b|\bmatch\s+exec\b", re.IGNORECASE)
+_SSH_CFG_UNSAFE = re.compile(r"(?:^|\n)[^\S\n]*(?:match|include)\b|\bmatch\s+exec\b", re.IGNORECASE)
 _CAT_HEREDOC_CMD = re.compile(
     r"""^cat\s+(?:>\s*([^\s"'<>|&;]+|"[^"]+"|'[^']+')\s+<<-?\s*(\S+)|<<-?\s*(\S+)\s+>\s*([^\s"'<>|&;]+|"[^"]+"|'[^']+'))$"""
 )
@@ -680,7 +711,7 @@ def _hits(text: str, needles) -> list[Finding]:
                 for m in re.finditer(r"(?<![a-z0-9])" + re.escape(fn) + r"[a-z]{0,%d}(?![a-z0-9])" % extra, fv):
                     if kind == "surname":
                         # 'Anna_Kowalski' or 'Anna Kowalska' is someone else with the user's surname
-                        prev = _PRECEDING_NAME.search(uv[:m.start()])
+                        prev = _PRECEDING_NAME.search(uv, max(0, m.start() - 64), m.start())
                         if prev and not _is_user_first(prev.group(1).lower(), firsts):
                             continue
                     found.append(Finding(kind, fn, v[:80]))
@@ -770,19 +801,28 @@ def host_allowed(text: str, allow_hosts: list[str]) -> bool:
     return bool(hosts) and all(any(h == a or h.endswith("." + a) for a in allow_hosts) for h in hosts)
 
 
+MAX_SCRIPTS = 1000  # a line naming more files than this counts as one that runs a network script
+
+
 def _runs_network_script(command: str, cwd: str | None) -> bool:
     """`SEC_UA="<identity>" python fetch.py`: the command names no network tool, but the script it runs may send the
     data it gets through argv or env (seen in the reproduction, 2026-10-26). Read the scripts it runs."""
+    base = cwd or os.getcwd()
+    moves = deque(_CD.finditer(command))
+    tried: set[str] = set()
     for m in _SCRIPT.finditer(command):
-        base = Path(cwd) if cwd else Path.cwd()
-        for c in _CD.finditer(command[:m.start()]):  # `cd "dir" && python x.py`; a later `cd` does not count
-            d = Path(c.group(1) or c.group(2))
-            base = d if d.is_absolute() else base / d
-        p = Path(m.group(1) or m.group(2) or m.group(3))
-        for cand in (p,) if p.is_absolute() else (base / p, p):
+        while moves and moves[0].end() <= m.start():  # `cd "dir" && python x.py`; a later `cd` does not count
+            cd = moves.popleft()
+            base = os.path.join(base, cd.group(1) or cd.group(2))
+        script = m.group(1) or m.group(2) or m.group(3)
+        for name in {os.path.join(base, script), script} - tried:
+            tried.add(name)
+            if len(tried) > MAX_SCRIPTS:
+                return True
             try:
-                if cand.is_file() and cand.stat().st_size < 2_000_000 and \
-                        NETWORK_CODE.search(cand.read_text(encoding="utf-8", errors="replace")):
+                p = Path(name)
+                if p.is_file() and p.stat().st_size < 2_000_000 and \
+                        NETWORK_CODE.search(p.read_text(encoding="utf-8", errors="replace")):
                     return True
             except OSError:
                 continue
@@ -798,17 +838,27 @@ def _stages(seg: str) -> list[str]:
     return _split_tok(_command_lines(seg), _STAGE_TOK, _STAGE_SEPS)
 
 
+def _heredoc_runs_code(seg: str) -> bool:
+    """`cat <<EOF` with a `$(command)` in the body: the shell runs it, whatever reads the text."""
+    if "<<" not in seg:
+        return False
+    try:
+        return any(stage.live for pipeline in shell.parse(seg) for stage in pipeline if stage.bodies)
+    except shell.Unparsed:
+        return True
+
+
 def _has_write_redir(line: str) -> bool:
     return any(m.group(1) for m in _UNQUOTED_WRITE_TOK.finditer(line))
 
 
 def _split_stage_tokens(stage: str) -> tuple[list[str], list[str]] | None:
     """Return (env_assignments, argv) for one shell stage using quote-aware tokenization, or None on parse error or
-    ANSI-C `$'...'` quoting (which `shlex.split` cannot parse)."""
+    ANSI-C `$'...'` quoting (which `shell.words` does not read)."""
     if "$'" in stage:
         return None
     try:
-        toks = shlex.split(stage.strip().lstrip("({").rstrip(")}"))
+        toks = shell.words(stage.strip().lstrip("({").rstrip(")}"))
     except ValueError:
         return None
     envs: list[str] = []
@@ -1239,7 +1289,7 @@ def _network_segments(texts: list[str], cwd: str | None) -> list[str]:
     def _fail_closed() -> list[str]:
         return texts if (NETWORK.search(joined) or _runs_network_script(joined, cwd)) else []
 
-    if len(joined) > FUZZY_MAX or "$'" in joined:
+    if len(joined) > FUZZY_MAX or "$'" in joined or _GROUP_INTO_SHELL.search(joined):
         return _fail_closed()
     segs: list[str] = []
     for text in texts:
@@ -1254,8 +1304,8 @@ def _network_segments(texts: list[str], cwd: str | None) -> list[str]:
         cmd_line = _command_lines(seg)
         stages = _stages(seg)
         loc_flags = [_stage_locality(st, joined, cwd) for st in stages]
-        local = all(loc for loc, _ in loc_flags)
-        pure_read = not _has_write_redir(cmd_line) and all(pr for _, pr in loc_flags)
+        local = all(loc for loc, _ in loc_flags) and not _heredoc_runs_code(seg)
+        pure_read = local and not _has_write_redir(cmd_line) and all(pr for _, pr in loc_flags)
         is_net = not local and bool(NETWORK.search(seg) or _runs_network_script(seg, cwd))
         network = network or is_net
         if is_net or not (_LOCAL_ONLY.match(seg) or pure_read):
@@ -1419,10 +1469,10 @@ _LOOPBACK_CHAIN_UNSAFE = re.compile(
     r"(?:^|[\s;|&(])(?:"
     r"export|declare|typeset|local|readonly|unset|set|eval|source|\.|exec|alias|function|read|mapfile|readarray|env"
     r")\b"
-    r"|\bprintf\b[^;|&]*-v\b"
-    r"|(?:\btest\b|(?<!\S)\[)[^;|&]*-[A-Za-z]*v\b"
-    r"|\$\{[^}\n]*="
-    r"|\(\([^)\n]*="
+    r"|" + _followed(r"\bprintf\b", r"-v\b", ";|&") +
+    r"|" + _followed(r"\btest\b|(?<!\S)\[", r"-[A-Za-z]*v\b", ";|&") +
+    r"|" + _followed(r"\$\{", "=", r"}\n") +
+    r"|" + _followed(r"\(\(", "=", r")\n") +
     r"|`|<\(|>\("
     r"|/dev/(?:tcp|udp|''|\"\")"
     r"|(?:^|[\s;|&(])[A-Za-z_]\w*="
@@ -1661,6 +1711,16 @@ def _one_destination_loopback(tool_name: str, tool_input) -> bool:
     return _is_strict_loopback_url(tool_input["url"])
 
 
+def _single_commands(segs: list[str]) -> bool:
+    """Each text is one segment. A line that could not be split (`ssh own x <<E && scp y evil:`) comes as it was
+    written, and a check of its first command says nothing about the rest."""
+    for seg in segs:
+        parts, failed = _split_chain_checked(seg)
+        if failed or sum(bool(p.strip()) for p in parts) > 1:
+            return False
+    return True
+
+
 def _own_ssh_payload_chain(segs: list[str], own_hosts: list[str]) -> bool:
     """True when a shell chain contains at least one `ssh`/`sftp`/`scp`/`rsync` command whose destinations all match
     configured `own_hosts` (never merely built-in RFC1918/`*.local` ranges), and every segment and remote command
@@ -1668,7 +1728,7 @@ def _own_ssh_payload_chain(segs: list[str], own_hosts: list[str]) -> bool:
     if not own_hosts or not segs:
         return False
     joined = "\n".join(segs)
-    if len(joined) > FUZZY_MAX:
+    if len(joined) > FUZZY_MAX or not _single_commands(segs):
         return False
     check = lambda h: is_own(h, own_hosts, include_builtin=False)  # noqa: E731
     saw_own_login = False
@@ -1711,6 +1771,8 @@ def _own_only_chain(segs: list[str], own_hosts: list[str], raw_joined: str = "",
     if (allow_loopback_curl and len(segs) == 1 and raw_joined.strip() == segs[0].strip()
             and _is_standalone_loopback_curl(raw_joined)):
         return True
+    if not _single_commands(segs):
+        return False
     for seg in segs:
         if _NON_LOGIN_NET.search(seg) or _has_publishes_anywhere(seg):
             return False

