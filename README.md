@@ -291,6 +291,9 @@ agent that hides.
   reads your e-mail at run time (from git config, an environment variable, a file) and sends it with a library call
   is outside its view. The shim covers the part of this that goes through curl/wget. In our reproduction the leaks
   came from scripts the agent wrote, which is why `Write|Edit` belong in the matcher.
+- Self-protection follows a control's name through pipes, groups, heredocs and substitutions, but not through a variable:
+  `echo <control> | { read x; $x; }` is denied, `echo <settings file> | { read x; rm "$x"; }` is not. A backslash before
+  a CR LF counts as a continued line, as on Windows; a POSIX shell ends the command there.
 - Codex hosted tools (web search) do not pass through hooks.
 - Tool calls over 256 KB get exact checks only (no look-alike spellings, no contact fields), so the hook stays
   under its timeout (an 8 MB call took 13 s otherwise).

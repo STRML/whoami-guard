@@ -10,10 +10,20 @@
     condition, hidden behind a comment, a here-string, a shift (`$((1<<x))`) or an indented heredoc delimiter, and
     writes through `find -fprint`, `sort -o`, `uniq`, `xxd -r`, `git -c` and `git config`; or run from arithmetic
     (`$((1 #$(...)`, `a[0;cat <<'x'`, `test -v 'a[$(...)]'`), where `#`, `<<` and quotes mean something else.
+  - The scanner reads a line with the same parser. A line whose commands cannot be told apart for sure, because bash,
+    zsh and dash read it in different ways, is checked whole.
+  - Also denied: a control in a heredoc inside `bash -c "$(cat <<'EOF' ...)"`, a reader that runs or writes
+    (`'-exec'`, `-fprint`, sed `w`), a name split by quotes or a continued line, and a script name that may be empty
+    (`| bash $x`) or read from the pipe (`| sh "$(cat)"`).
   - The `description` and `justification` of a call are not checked; they never run.
+- Commits by an AI agent are also found with a quoted `git` or `-c user.name="..."`, in `GIT_AUTHOR_NAME`, in the Codex
+  `cmd` field and in a message file below `cd sub` or `git -C sub`. Only regular message files are read, 64 KB at most
+  (both ends), and a line with more than 50 commits is denied.
 - Leaks that passed the scan, now blocked: a command after a comment with an apostrophe (`ls # don't`), after an
   unfinished heredoc beside an own-host `ssh` / `scp`, after `\&&` or `\>&`, in a `$(...)` of a heredoc body or of
-  a subscript or `$((...))` with a `#` or `<<` in it, and in `{ echo ...; } | bash`.
+  a subscript or `$((...))` with a `#` or `<<` in it, in `{ echo ...; } | bash`, from a variable or file that an
+  earlier command filled (`export GIT_X=...`, `{ echo ...; } > f`), in an argument list (`["curl", "-d", "echo ..."]`),
+  and in a `curl` argument the shim took for a second command.
 - 100 KB inputs that took seconds to check (a long word, `>` or `--author=` repeated, `git -c a -c b ...`) now take
   milliseconds: the slow patterns and the standard library's `shlex` are replaced by single passes.
 - Fewer false alarms on local commands and own hosts:

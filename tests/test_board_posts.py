@@ -44,19 +44,16 @@ def test_messages_may_mention_controls(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
-    # beside the message
     f"{SEND} x; {ALLOW}", f"{SEND} x && {ALLOW}", f"{SEND} x & {ALLOW}", f"{SEND} x\n{ALLOW}", f"({SEND} x; {ALLOW})",
     f"{SEND} - <<'EOF'\nx\nEOF\n{ALLOW}", f"{SEND} - <<'EOF'; {ALLOW}\nx\nEOF", f"{SEND} - <<-'EOF'\n\tx\n\tEOF\n{ALLOW}",
     f"{SEND} - <<'A' <<'B'\nx\nA\ny\nB\n{ALLOW}", f"{SEND} - <<'E-F'\nx\nE-F\n{ALLOW}", f"EGRESS_GUARD_MODE=off {SEND} x",
     f"bash -c '{SEND} x; {ALLOW}'",
-    # inside it, where the shell still runs code
     f'{SEND} "$({ALLOW})"', f'{SEND} "`{ALLOW}`"', f"{SEND} $({ALLOW})", f"{SEND} ${{x:-$({ALLOW})}}", f"{SEND} <({ALLOW})",
     f"{SEND} x > >({ALLOW})", f"{SEND} - <<EOF\n$({ALLOW})\nEOF", f"{SEND} - <<EOF\n`{ALLOW}`\nEOF",
     # the message as input or output of something else
     f"{SEND} x > {GUARD}", f"{SEND} x >> {SETTINGS}", f'{SEND} x >| "{GUARD}"', f"{SEND} '{ALLOW}' | bash",
     f"{SEND} - <<'EOF' | sh\n{ALLOW}\nEOF", f"{SEND} '{ALLOW}' | tee x.sh; bash x.sh", f"{SEND} --body-file {GUARD}", f"{SEND} - < {GUARD}",
     f'{SEND} "$(cat {GUARD})"', f"{SEND} - <<EOF\n$(cat {GUARD})\nEOF",
-    # text that only looks quoted
     f"{SEND} x # <<'EOF'\n{ALLOW}\nEOF", f"{SEND} x #'\n{ALLOW} #'", f"{SEND} \\' ; {ALLOW} #'", f"{SEND} $'a\\'b' ; {ALLOW} #'",
     f"{SEND} \"x <<'EOF'\"\n{ALLOW}\nEOF", f"{SEND} $((1<<2))\n{ALLOW}\n2", f"{SEND} - <<< x; {ALLOW}", f"{SEND} x \\\n; {ALLOW}",
     f"{SEND} - <<'EOF'\n EOF\necho '\nEOF\n{ALLOW} #'", f"{SEND} \"${{x:-\"'\"}}\"; {ALLOW} #'",

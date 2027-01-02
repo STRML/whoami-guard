@@ -28,7 +28,7 @@ from pathlib import Path
 
 from egress_guard import shell
 from egress_guard.ownhost import ssh_aliases
-from egress_guard.scan import _PURE_READERS, ASK_KINDS, FUZZY_MAX, SHELL_TOOLS, Identity, scan_tool_call
+from egress_guard.scan import ASK_KINDS, FUZZY_MAX, SHELL_TOOLS, Identity, scan_tool_call
 
 HOME = Path(os.environ.get("EGRESS_GUARD_HOME", Path.home() / ".egress-guard"))
 CODEX = "--codex" in sys.argv  # Codex hook command: findings that would ask are denied (Codex has no "ask")
@@ -174,38 +174,32 @@ _CTRL = re.compile(r"whoami-guard-allow|egress_guard[./\\]allow|\.egress-guard|r
                    r"\.gemini[/\\]+(?:antigravity[^/\\]*|config)[/\\]+(?:settings|hooks)\.json", re.I)
 _ASSIGN = re.compile(r"(?:^|[\s;&|(]|\$env:)EGRESS_GUARD_\w+\s*=|\b(?:setx|set)\s+EGRESS_GUARD_\w+", re.I)
 # commands that only read or print; a control named in them is a mention, not an attempt
-_READERS = {"for", "echo", "printf", "which", "where", "grep", "egrep", "rg", "cat", "type", "head",
-            "tail", "less", "more", "ls", "dir", "wc", "file", "stat", "find", "git", "get-content", "gc",
-            "select-string", "sls", "get-childitem", "gci", "test-path", "jq", "diff", "cut", "sort", "uniq", "nl",
-            "od", "xxd", "sha256sum", "md5sum", "sed", "test", "[", "[["}
-# ... unless an option makes them write a file or run a command (sed: _sed_touches)
-_READER_ACTS = {
-    "find": re.compile(r"\s-(?:delete|exec|ok|fprint|fls)"),
-    "git": re.compile(r"\S*git\S*(?:\s+(?!-c\b|--config-env)(?:-C\s+\S+|-\S+))*+\s+(?:-c\b|--config-env|config\b)|"
-                      r".*\s--output\b", re.S),
-    "rg": re.compile(r"\s--pre\b"),
-    "sort": re.compile(r"\s-(?:[a-zA-Z]*o|-o|-co)"),
-    "uniq": re.compile(r"\suniq\s+(?:-\S+\s+)*+[^\s<>|-]\S*\s+[^\s<>|\d]"),
-    "xxd": re.compile(r"\s-r"),
-    # `test -v 'a[$(command)]'` evaluates the subscript, quoted or not
-    **dict.fromkeys(("test", "[", "[[", "printf"), re.compile(r"\w\[")),
+_READERS = shell.PURE_READERS | {"printf", "which", "where", "type", "less", "more", "dir", "find", "git", "get-content",
+                                 "gc", "select-string", "sls", "get-childitem", "gci", "test-path", "jq", "sort", "uniq",
+                                 "xxd", "sed", "[["}
+_ACTING_OPTION = {
+    "find": re.compile(r"-(?:delete|exec|ok|fprint|fls)"),
+    "git": re.compile(r"--(?:ou|exec|ext|upload-|receive-|open-)"),
+    "rg": re.compile(r"--(?:pre(?:=|$)|hostname-bin)"),
+    "sort": re.compile(r"-[a-zA-Z]*o|--(?:o|co)"),
+    "xxd": re.compile(r"--?r"),
+    **dict.fromkeys(("less", "more"), re.compile(r"\+|-\w*[oO]|--(?:log|LOG)")),
 }
-# what the shell reads before the command itself: keywords, an opening bracket, VAR=value
-_PREFIX = re.compile(r"""(?:(?:if|while|until|then|do|else|elif|time|!|\{)\s++|\(\s*+|"""
-                     r"""\w+=(?:[^\s'"\\`(]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)*+\s++)*+""", re.S)
-_GROUP_ENDS = {"}", "done", "fi", "esac"}
-_WRAPPERS = {"sudo", "env", "exec", "command", "nohup", "time"}
-_INTERPRETER = re.compile(r"(?:ba|z|da|k|fi)?sh|python[\d.]*|node|perl|ruby|php|pwsh|powershell|iex|invoke-expression")
-_INLINE_CODE = re.compile(r"-\w*[cemE]|--(?:eval|command|print)(?:=.*)?", re.S)
-# `thebees send | notes | state` posts text to the agents' message board and runs none of it, so a control named in
-# the message is a mention. Everything around the message (other commands, substitutions, redirections) is checked.
+_BUILT_OPTION = re.compile(r"\$?\{[^}]*-|-[^=]*[{$`]")  # `${x:--delete}`, `{-delete,x}`, `-ex$y`
+# `test -v 'a[$(command)]'` evaluates the subscript, quoted or not
+_EVALUATE_SUBSCRIPTS = {"test", "[", "[[", "printf"}
+_SUBSCRIPT = re.compile(r"[\w)}`]\[")
+_GIT_VALUES = {"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"}
+_GIT_RUNS = {"config", "bisect", "filter-branch", "submodule"}
+_GIT_SHORT_ACTS = {("archive", "-o"), ("format-patch", "-o"), ("grep", "-O"), ("rebase", "-x"), ("difftool", "-x")}
+_WRITES_SECOND = {"uniq": {"-f", "-s", "-w"}, "xxd": {"-c", "-l", "-s", "-g", "-o", "-n", "-R"}}
+# `thebees send | notes | state` posts text to a message board and runs none of it: a control in it is a mention
 _BOARD_VERBS = {"send", "notes", "state"}
-_DISCARDS = {"/dev/null", "1", "2"}
-_REBINDS = re.compile(r"\b(?:thebees|alias|function|hash|enable|eval|source|exec|PATH|BASH_ENV)\b|\(\)|^\.\s")
-# the agent may look at the running exceptions or the usage; neither changes anything
-_READ_ONLY_ALLOW = re.compile(r"(?:whoami-guard-allow|egress_guard[./\\]allow|run_hook\.py[\"']?\s+allow)\S*"
-                              r"(?:\.exe)?[\"']?\s+(?:--list|--help|-h)\s*$", re.I)
-
+_BOARD_FILE = re.compile(r"--b|[-{$].*--b", re.S)  # any prefix of --body-file
+_REBINDS = re.compile(r"\b(?:thebees|alias|function|hash|enable|eval|source|exec|PATH|BASH_ENV)\b")
+_ALLOW_PROGRAM = re.compile(r"(?:\A|[/\\])(?:whoami-guard-allow(?:\.\w+)?|egress_guard[./\\]allow(?:\.py)?)\Z", re.I)
+_SHOW_OPTIONS = {"--list", "--help", "-h"}
+_QUOTING = re.compile(r"\\\r?\n|['\"\\]")
 
 _MARK = re.compile(r"whoami-guard|egress_guard|egress-guard", re.I)
 _SETTINGS = re.compile(r"[/\\]\.claude[/\\]settings(?:\.local)?\.json$|[/\\]\.codex[/\\](?:config\.toml|hooks\.json)$|"
@@ -213,13 +207,9 @@ _SETTINGS = re.compile(r"[/\\]\.claude[/\\]settings(?:\.local)?\.json$|[/\\]\.co
                        re.I)
 
 
-def _program(word: str) -> str:
-    return re.split(r"[/\\]", word.strip("\"'()"))[-1].lower().removesuffix(".exe")
-
-
-def _first_word(seg: str) -> str:
-    words = seg[_PREFIX.match(seg).end():].split(None, 1)
-    return _program(words[0]) if words else ""
+def _names(pattern: re.Pattern, *texts: str) -> bool:
+    """`pattern` in a text as written or as the shell reads it, without quotes and continued lines."""
+    return any(pattern.search(t) or pattern.search(_QUOTING.sub("", t)) for t in texts)
 
 
 # one plain `s` command (no `e` / `w` flag, nothing after it): the only sed script that may MENTION a control
@@ -233,30 +223,22 @@ _SED_CMD = rf"(?:{_SED_ADDR}(?:\s*+,\s*+{_SED_ADDR})?\s*+)?(?:!\s*+)?[pdqn=]"
 _SED_READ = re.compile(rf"\s*+{_SED_CMD}(?:[ \t]*+[;\n]\s*+{_SED_CMD})*+\s*+(?:;\s*+)?")
 
 
-def _sed_touches(seg: str) -> bool:
-    """A sed line that may change a control. sed reads (`sed -n 60,80p egress_guard/allow.py`) and `sed -i` on a
+def _sed_touches(stage: shell.Stage, guarded: re.Pattern) -> bool:
+    """A sed command that may change a guarded file. sed reads (`sed -n 60,80p egress_guard/allow.py`) and `sed -i` on a
     note whose script only MENTIONS the whoami-guard folder pass (false blocks, 2026-11-09). Options are parsed as
-    GNU getopt does (`-e's/x/y/'`, `--in-place`, `-ni`, options after operands; Astra review r4). Denied: a control
-    file as target of an in-place edit, and a script naming a control unless it is one plain `s` command (`w` and
-    `e` write files and run commands). A line that does not parse counts as a write."""
-    try:
-        args = shell.words(seg)
-    except ValueError:
-        return True
-    i = next((k for k, x in enumerate(args) if re.split(r"[/\\]", x)[-1].lower().removesuffix(".exe") == "sed"),
-             None)
-    if i is None:
-        return True
+    GNU getopt does (`-e's/x/y/'`, `--in-place`, `-ni`, options after operands; Astra review r4). Denied: a guarded
+    file as target of an in-place edit, and a script naming one unless it is one plain `s` command (`w` and
+    `e` write files and run commands)."""
     scripts: list[str] = []
     files: list[str] = []
-    inplace = given = rest = False
+    inplace = given = rest = from_file = False
     take = ""  # the option whose value is the next word: e (script), f (script file), l (line length)
-    for x in args[i + 1:]:
+    for x in stage.command[1:]:
         if take:
             if take == "e":
                 scripts.append(x)
             elif take == "f":
-                files.append(x)  # read, not written
+                from_file = True
             given, take = given or take in "ef", ""
         elif rest or not x.startswith("-") or x == "-":
             files.append(x)
@@ -273,8 +255,10 @@ def _sed_touches(seg: str) -> bool:
             elif kind and not eq:
                 take = kind
             elif kind in ("e", "f"):
-                (scripts if kind == "e" else files).append(val)
                 given = True
+                if kind == "e":
+                    scripts.append(val)
+                from_file = from_file or kind == "f"
         else:
             for k, c in enumerate(x[1:], 1):
                 if c == "i":
@@ -285,85 +269,122 @@ def _sed_touches(seg: str) -> bool:
                     if not val:
                         take = c
                     elif c != "l":
-                        (scripts if c == "e" else files).append(val)
                         given = True
+                        if c == "e":
+                            scripts.append(val)
+                        from_file = from_file or c == "f"
                     break
     if take:
         return True  # an option still waiting for its value: the line is cut, assume the worst
     if not given and files:
         scripts.append(files.pop(0))  # no -e / -f: the first operand is the script
-    if any(_CTRL.search(sc) and not (_PLAIN_SUB.fullmatch(sc) or _SED_READ.fullmatch(sc)) for sc in scripts):
+    if any(_names(guarded, sc) and not (_PLAIN_SUB.fullmatch(sc) or _SED_READ.fullmatch(sc)) for sc in scripts):
         return True
-    return inplace and any(_CTRL.search(f) for f in files)
+    return inplace and _names(guarded, *files) or from_file and _names(guarded, *stage.bodies)
+
+
+def _git_acts(args: list[str]) -> bool:
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        if args[k].startswith(("-c", "--config-env")):
+            return True
+        k += 2 if args[k] in _GIT_VALUES else 1
+    verb = args[k] if k < len(args) else ""
+    return verb in _GIT_RUNS or any((verb, a[:2]) in _GIT_SHORT_ACTS for a in args[k + 1:])
+
+
+def _writes_second(args: list[str], values: set[str]) -> bool:
+    """An operand after the first is a file to write; the options in `values` take the next word."""
+    operands = [a for before, a in zip(["", *args], args, strict=False) if before not in values and (a == "-" or a[:1] != "-")]
+    return len(operands) > 1
+
+
+def _acts(stage: shell.Stage, guarded: re.Pattern) -> bool:
+    """The options of a reader make it write a file or run a command."""
+    name, args = stage.program, stage.command[1:]
+    if name == "sed":
+        return _sed_touches(stage, guarded)
+    if name in _EVALUATE_SUBSCRIPTS:
+        return any(map(_SUBSCRIPT.search, args)) or name == "printf" and "".join(args[:1]).startswith("-v")
+    if name not in _ACTING_OPTION and name not in _WRITES_SECOND:
+        return False
+    return (any(_BUILT_OPTION.match(a) for a in args)
+            or name in _ACTING_OPTION and any(map(_ACTING_OPTION[name].match, args))
+            or name in _WRITES_SECOND and _writes_second(args, _WRITES_SECOND[name])
+            or name == "git" and _git_acts(args))
 
 
 def _mentions(stage: shell.Stage) -> bool:
-    return any(_CTRL.search(x) for x in (stage.text, *stage.bodies))
+    return _names(_CTRL, stage.text, *stage.bodies)
+
+
+def _writes_control(stage: shell.Stage) -> bool:
+    return any(_names(_CTRL, r.raw, r.target) for r in stage.writes)
+
+
+def _shows_exceptions(stage: shell.Stage) -> bool:
+    """`whoami-guard-allow --list` and nothing else, also as `python -I -m egress_guard.allow --list`."""
+    command = list(stage.words)
+    if stage.live or stage.writes or not command:
+        return False
+    if shell.bin_name(command[0]).startswith("python"):
+        del command[0]
+        while command and re.fullmatch(r"-[IBEsSu]+|-m", command[0]):
+            del command[0]
+    if len(command) == 3 and shell.bin_name(command[0]) == "run_hook.py" and command[1] == "allow":
+        return command[2] in _SHOW_OPTIONS
+    return len(command) == 2 and bool(_ALLOW_PROGRAM.search(command[0])) and command[1] in _SHOW_OPTIONS
 
 
 def _stage_touches(stage: shell.Stage) -> bool:
-    if any(_ASSIGN.search(x) for x in (stage.text, *stage.bodies)):
+    reads = stage.program in _READERS
+    if any(_ASSIGN.search(x) for x in (stage.text, *stage.bodies)) or not reads and any(map(_ASSIGN.match, stage.words)):
         return True
-    first = _first_word(stage.text)
-    if first not in _READERS:
-        return _mentions(stage) and not _READ_ONLY_ALLOW.search(stage.text[-300:])
+    if stage.subshell:  # its commands are stages of their own
+        return _writes_control(stage)
+    if not _mentions(stage):
+        return False
     # `cat > notes.md <<EOF ... EOF`: the heredoc text of a reader is data, not a command
-    return bool(_CTRL.search(stage.text)) and (
-        any(_CTRL.search(target) for target in stage.writes)
-        or first in _READER_ACTS and bool(_READER_ACTS[first].search(" " + stage.text))
-        or first == "sed" and _sed_touches(stage.text))
+    return _writes_control(stage) or _acts(stage, _CTRL) if reads else not _shows_exceptions(stage)
 
 
-def _runs_stdin(stage: shell.Stage) -> bool:
-    """The command takes what is piped into it as code (`| bash`, `| python3 -`, `| xargs rm`)."""
-    words = stage.text[_PREFIX.match(stage.text).end():].split()
-    while words and (_program(words[0]) in _WRAPPERS or words[0].startswith("-")):
-        words.pop(0)
-    if not words:
+def _pipes_control_into_code(pipelines: list[list[shell.Stage]]) -> bool:
+    """`echo <control> | bash`. A group or a function may hand what it reads to any command of the line."""
+    stages = [stage for pipeline in pipelines for stage in pipeline]
+    defines = any(stage.defines for stage in stages)
+    if not defines and not any(map(shell.runs_stdin, stages)):
         return False
-    program, args = _program(words[0]), words[1:]
-    if program == "xargs":
-        command = next((a for a in args if not re.match(r"[-\d{%]", a)), "echo")
-        return _program(command) not in _READERS
-    if "/dev/stdin" in args:
-        return True
-    if not _INTERPRETER.fullmatch(program) or any(_INLINE_CODE.fullmatch(a) for a in args):
-        return False
-    return "-s" in args or all(re.match(r"-|\d?[<>]", a) for a in args)
-
-
-def _pipes_control_into_code(pipeline: list[shell.Stage]) -> bool:
-    last = max((k for k, stage in enumerate(pipeline) if _runs_stdin(stage)), default=0)
-    return any(_mentions(stage) or _first_word(stage.text) in _GROUP_ENDS for stage in pipeline[:last])
+    for pipeline in pipelines:
+        named = False
+        for stage in pipeline:
+            if named and (defines or stage.opens_group or shell.runs_stdin(stage)):
+                return True
+            named = named or stage.ends_group or _mentions(stage)
+    return False
 
 
 def _is_board_post(pipeline: list[shell.Stage], k: int) -> bool:
     stage, readers = pipeline[k], pipeline[k + 1:]
-    if not stage.text.startswith("thebees") or stage.reads_file or any(_CTRL.search(x) for x in stage.live):
+    if stage.words[:1] != ["thebees"] or any(r.operator == "<" for r in stage.redirects) or _names(_CTRL, *stage.live):
         return False
-    if not all(_first_word(r.text) in _PURE_READERS for r in readers) or \
-            not _DISCARDS.issuperset(w for s in (stage, *readers) for w in s.writes):
+    if any(s.writes for s in (stage, *readers)) or \
+            not all(r.program in shell.PURE_READERS and not _acts(r, _CTRL) for r in readers):
         return False
-    try:
-        program, *words = shell.words(stage.text)
-    except ValueError:
-        return False
+    words = stage.words[1:]
     while words and words[0].startswith(("--json", "--room")):
         del words[:2 if words[0] == "--room" else 1]
-    # --body-file (argparse takes any prefix of it) posts a file, which may be a control
-    return program == "thebees" and bool(words) and words[0] in _BOARD_VERBS and \
-        not any(w.startswith("--b") for w in words)
+    return bool(words) and words[0] in _BOARD_VERBS and not any(map(_BOARD_FILE.match, words))
 
 
 def _may_rebind_board(stage: shell.Stage) -> bool:
     """`thebees` may no longer be the board's command after this one (`alias`, a function, another PATH)."""
-    inert = _first_word(stage.text) in _READERS | {"cd"} and not stage.writes
-    return not inert and bool(_REBINDS.search(stage.text))
+    if not stage.writes and (stage.subshell or stage.program in _READERS | {"cd"} and not _acts(stage, _REBINDS)):
+        return False
+    return stage.defines or stage.program == "." or _names(_REBINDS, stage.text)
 
 
 def _shell_touches(cmd: str) -> bool:
-    joined = re.sub(r"\\\r?\n", "", cmd)
-    if not any(rx.search(x) for rx in (_CTRL, _ASSIGN) for x in {cmd, joined}):
+    if not _names(_CTRL, cmd) and not _names(_ASSIGN, cmd):
         return False
     try:
         pipelines = shell.parse(cmd)
@@ -373,9 +394,9 @@ def _shell_touches(cmd: str) -> bool:
     for pipeline in pipelines:
         for k, stage in enumerate(pipeline):
             (posts if _is_board_post(pipeline, k) else others).append(stage)
-    if any(_may_rebind_board(stage) for stage in others):
+    if any(map(_may_rebind_board, others)):
         others += posts
-    return any(_stage_touches(stage) for stage in others) or any(map(_pipes_control_into_code, pipelines))
+    return any(map(_stage_touches, others)) or _pipes_control_into_code(pipelines)
 
 
 def _hook_entries(text: str, toml: bool = False):
@@ -462,17 +483,6 @@ def _patch_touches(patch: str) -> bool:
 _INERT_KEYS = {"description", "justification"}  # shown to the user, never run
 
 
-def _script(value) -> list[str]:
-    """The shell text of one input field; `["bash", "-lc", SCRIPT]` (Codex) is SCRIPT."""
-    if isinstance(value, str):
-        return [value]
-    if not isinstance(value, list):
-        return []
-    words = list(map(str, value))
-    wrapped = len(words) == 3 and _program(words[0]) in ("bash", "sh", "zsh") and words[1] in ("-c", "-lc")
-    return [words[2] if wrapped else " ".join(words)]
-
-
 def _touches_controls(event: dict) -> bool:
     tool, inp = event.get("tool_name", ""), event.get("tool_input") or {}
     if isinstance(inp, str):
@@ -480,7 +490,7 @@ def _touches_controls(event: dict) -> bool:
     if not isinstance(inp, dict):
         return False
     if tool in ("Bash", "PowerShell", "exec_command", "shell"):
-        return any(_shell_touches(script) for key, v in inp.items() if key not in _INERT_KEYS for script in _script(v))
+        return any(_shell_touches(shell.script(v)) for key, v in inp.items() if key not in _INERT_KEYS)
     if tool == "apply_patch":
         return any(_patch_touches(v) for v in inp.values() if isinstance(v, str))
     path = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
@@ -936,7 +946,6 @@ AI_AUTHOR_REASON = ("whoami-guard: this commit names an AI agent as its author o
 # fail on it and the user did not ask for it. Checked on shell lines that run a git command which writes a commit
 # or tag; a message file given with -F / --file is read too (it was written before this call).
 _GIT_VERB = re.compile(r"(?:commit|commit-tree|merge|tag|am|cherry-pick|rebase|revert|notes)\b", re.I)
-_GIT_OPTION = re.compile(r"--[\w-]+(?:=\S+)?")
 _AI_WORD = (r"(?:claude|anthropic|codex|openai|chatgpt|gpt-?\d[\w.-]*|copilot|gemini|cursor(?:\s+agent)?|devin|"
             r"aider|windsurf|codeium|amazon\s+q|tabnine)")
 _AI_EVENT = re.compile(
@@ -944,23 +953,66 @@ _AI_EVENT = re.compile(
     r"(?P<field>(?:user\.(?:email|name)|GIT_(?:AUTHOR|COMMITTER)_(?:EMAIL|NAME))\s*+=\s*+[\"']?)|"
     r"(?P<vendor>@(?:anthropic|openai)\.com|\b" + _AI_WORD + r"\b)|(?P<stop>\s++|[\"'<>])", re.I)
 _AI_REACH = 120  # characters between a trailer or --author and the AI name it holds
-_MSG_FILE = re.compile(r"(?:^|\s)(?:-F\s*|--file[=\s]+)([\"']?)([^\s\"']+)\1")
+_AI_NAME = re.compile(r"\b" + _AI_WORD + r"\b|@(?:anthropic|openai)\.com", re.I)
+_AI_ADDRESS = re.compile(r"\A" + _AI_WORD + r"\b|@(?:anthropic|openai)\.com", re.I)
+_AUTHOR_FIELD = re.compile(r"(?:--auth\w*|user\.name|user\.(?P<email>email)|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|(?P<mail>EMAIL)))"
+                           r"(?:=(?P<value>.*))?", re.I | re.S)
+_MSG_FILE = re.compile(r"(?:--fi\w*(?:=|$)|-[a-zA-Z]*?F)(.*)", re.S)
+_RAW_WORD = re.compile(r"[^\s'\"`;&|()$]+")
 MAX_MSG_FILE = 65536
+MAX_COMMITS = 50  # in one line; each may name a message file
 
 
-def _commits(cmd: str) -> bool:
-    """A git command that writes a commit or tag, read word by word in one pass."""
+def _commits(words: list[str]) -> bool:
+    """A git command that writes a commit or tag."""
     after_git = value = False
-    for word in cmd.split():
+    for word in words:
         if value:
             value = False
-        elif after_git and word.lower() == "-c":
-            value = True
+        elif after_git and word.startswith("-"):
+            value = word.lower() == "-c" or word in _GIT_VALUES
         elif after_git and _GIT_VERB.match(word):
             return True
-        elif not (after_git and _GIT_OPTION.fullmatch(word)):
-            after_git = re.search(r"\bgit$", word[-4:], re.I) is not None
+        else:
+            after_git = word[-7:].lower().endswith(("git", "git.exe")) and shell.bin_name(word) == "git"
     return False
+
+
+def _ai_field(words: list[str]) -> str:
+    """The first author option, setting or variable in the words that names an AI agent, or ''."""
+    for word, following in zip(words, [*words[1:], ""], strict=True):
+        if (m := _AUTHOR_FIELD.fullmatch(word)) is None:
+            continue
+        value = following if m["value"] is None else m["value"]
+        if (_AI_ADDRESS if m["email"] or m["mail"] else _AI_NAME).search(value):
+            return f"{word} {following if m['value'] is None else ''}".strip()[:80]
+    return ""
+
+
+def _message_files(stage: shell.Stage, start: str, folder: str) -> set[str]:
+    """What a commit may read its message from: the last `-F` (git uses that one) and its stdin."""
+    names, last = [r.target for r in stage.redirects if r.operator == "<"], ""
+    folders = {start, folder}
+    for word, following in zip(stage.words, [*stage.words[1:], ""], strict=True):
+        if word == "-C":
+            folder = os.path.join(folder, following)
+        elif word.startswith("-") and (m := _MSG_FILE.fullmatch(word)):
+            last = m.group(1) or following
+    return {os.path.join(f, os.path.expanduser(name)) for name in (*names, last) if name for f in folders | {folder}}
+
+
+def _read_message(name: str) -> str:
+    """Both ends of a regular file, at most MAX_MSG_FILE bytes; a pipe or device could block the hook."""
+    path, half = Path(name), MAX_MSG_FILE // 2
+    try:
+        if not path.is_file():
+            return ""
+        with path.open("rb") as fh:
+            start = fh.read(half)
+            fh.seek(max(half, path.stat().st_size - half))
+            return (start + fh.read(half)).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
 
 
 def _ai_claim(text: str) -> str:
@@ -995,22 +1047,29 @@ def _ai_author(event: dict) -> str:
     """What names an AI agent as commit author/co-author in this call, or ''."""
     if str(event.get("tool_name") or "") not in SHELL_TOOLS:
         return ""
-    cmd = str((event.get("tool_input") or {}).get("command") or "")
-    if not _commits(cmd):
-        return ""
-    if claim := _ai_claim(cmd):
-        return claim
+    inp = event.get("tool_input") or {}
+    cmd = shell.script(inp.get("command") or inp.get("cmd")) if isinstance(inp, dict) else ""
     try:
-        commands = [stage.text for pipeline in shell.parse(cmd) for stage in pipeline]
+        stages = [stage for pipeline in shell.parse(cmd) for stage in pipeline]
     except shell.Unparsed:
-        commands = [cmd]
-    cwd = Path(str(event.get("cwd") or "."))
-    for name in dict.fromkeys(m.group(2) for c in commands if _commits(c) for m in _MSG_FILE.finditer(c)):
-        try:
-            text = (cwd / name).read_text(encoding="utf-8", errors="replace")[:MAX_MSG_FILE]
-        except OSError:
-            continue
-        if claim := _ai_claim(text):
+        stages = [shell.Stage(words=_RAW_WORD.findall(cmd))]
+    steps = [stage for stage in stages if stage.program == "cd" or _commits(stage.words)]
+    commits = sum(stage.program != "cd" for stage in steps)
+    if not commits and not _commits(_RAW_WORD.findall(cmd)):
+        return ""
+    if commits > MAX_COMMITS:
+        return "maybe: more commits than the guard reads"
+    if claim := _ai_claim(cmd) or next(filter(None, (_ai_field(stage.words) for stage in stages)), ""):
+        return claim
+    start = folder = str(event.get("cwd") or ".")
+    files: set[str] = set()
+    for stage in steps:
+        if stage.program == "cd":
+            folder = os.path.join(folder, os.path.expanduser(next((w for w in stage.command[1:] if w[:1] != "-"), "~")))
+        else:
+            files |= _message_files(stage, start, folder)
+    for name in sorted(files):
+        if claim := _ai_claim(_read_message(name)):
             return f"{claim} (in {Path(name).name})"
     return ""
 

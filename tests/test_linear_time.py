@@ -2,6 +2,7 @@
 fail the test."""
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -11,10 +12,12 @@ from egress_guard.scan import Identity, scan_tool_call
 SIZE = 100_000
 IDENTITY = Identity(emails=["jan.kowalski84@gmail.com"], names=["Jan Kowalski"], own_hosts=["*.corp.example"])
 CONTROL = " whoami-guard-allow"
+MODULES = (scan, hook, fuzzy, shell)
 # patterns only ever matched at one known position; a search would start them everywhere
-ANCHORED = {"_URL_TOKEN", "_PLAIN_SUB", "_SED_READ", "_REPO_OWNER", "_LOCAL_ONLY", "_CD_SEG", "_DOMAIN"}
+ANCHORED = {"_URL_TOKEN", "_PLAIN_SUB", "_SED_READ", "_REPO_OWNER", "_DOMAIN", "_BOARD_FILE", "_BUILT_OPTION", "_ASSIGNMENT",
+            "_LANGUAGES", "_XARGS_FLAG", "_XARGS_LONG"}
 UNITS = (" ", "\n", "a", "a.", "1", '"', "${", "((a", "[ ", "<<a ", ">a", "a=b ", "a@b.", "--author=", "co-authored-by:<", "test -",
-         "printf ", "http://", "node -a ", CONTROL)
+         "printf ", "http://", "node -a ", "-", "-a ", "git", "$'", "\\", "{", "/", "=", "|", CONTROL)
 
 
 def cpu_ms(run) -> float:
@@ -28,22 +31,55 @@ def under(limit, run) -> bool:
     return any(cpu_ms(run) < limit for _ in range(2))
 
 
+def compiled(name, value):
+    """Every pattern in a module constant, however deep in its tables."""
+    value = getattr(value, "rx", value)
+    if isinstance(value, re.Pattern):
+        yield name, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from compiled(f"{name}[{key}]", item)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for n, item in enumerate(value):
+            yield from compiled(f"{name}[{n}]", item)
+
+
 def patterns():
-    for module in (scan, hook, fuzzy, shell):
+    for module in MODULES:
         for name, value in vars(module).items():
-            pattern = getattr(value, "rx", value)
-            if isinstance(pattern, re.Pattern) and name not in ANCHORED:
-                yield f"{module.__name__}.{name}", pattern
+            for full_name, pattern in compiled(name, value):
+                for run in (pattern.match, pattern.fullmatch) if name in ANCHORED else (pattern.search,):
+                    yield f"{module.__name__}.{full_name}", run
 
 
 @pytest.mark.parametrize("unit", UNITS)
 def test_every_searched_pattern_is_linear(unit):
     text = unit * (SIZE // len(unit)) + "\n!"
-    assert [name for name, pattern in patterns() if not under(50, lambda p=pattern: p.search(text))] == []
+    assert [name for name, run in patterns() if not under(50, lambda r=run: r(text))] == []
+
+
+def test_patterns_inside_tables_are_checked():
+    assert {"egress_guard.hook._ACTING_OPTION[git]", "egress_guard.scan._DL_OUT_SPEC[curl][1]"} <= {name for name, _ in patterns()}
+
+
+def test_an_anchored_pattern_is_never_searched():
+    source = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in MODULES)
+    assert re.findall(rf"\b(?:{'|'.join(ANCHORED)})(?:\.(?:search|finditer|findall|sub|split)|\[[^\]]*\]\.search)\b", source) == []
 
 
 COMMANDS = {
     "git -c": "git" + " -c x" * 40,
+    "git repeated": "git " + "git" * (SIZE // 3) + CONTROL,
+    "git output": "git log " + "x --outpu " * (SIZE // 10) + CONTROL,
+    "git options": "git " + "-C a " * (SIZE // 5) + CONTROL,
+    "wrappers": "echo " + CONTROL + "| env " + "bash -o " * (SIZE // 8),
+    "wrapped few": "echo " + CONTROL + "| env " + "bash -o " * 99,
+    "xargs": "echo " + CONTROL + "| xargs " + "-I " * (SIZE // 3),
+    "braces": "find " + "{" * SIZE + CONTROL,
+    "commits": "git commit -F a; " * (SIZE // 17),
+    "folders": "cd a; git commit -F b; " * (SIZE // 23),
+    "continued heredoc": "cat <<E\n" + "a\\\n" * (SIZE // 3) + "\nE\n" + CONTROL,
+    "nested heredocs": "echo " + "$(" * 30 + "cat <<'E'\n" + "a " * (SIZE // 2) + CONTROL + "\nE\n" + ")" * 30,
     "git values": "git" + " -c git" * (SIZE // 7),
     "authors": "git commit " + "--author=" * (SIZE // 9),
     "trailers": "git commit -m '" + "co-authored-by:<a " * (SIZE // 18),
@@ -74,7 +110,7 @@ def test_control_and_author_checks_stay_under_50_ms(name, tmp_path, monkeypatch)
 @pytest.mark.parametrize("before, unit", [
     ("", "x"), ("curl ", "'a' "), ("curl ", "a.py "), ("", "cd a; x.py; "), ("curl ", "http://"), ("ssh ", "a@"), ("curl ", "ł"), ("curl ", "$("),
     ("curl http://localhost:1/; ", "test -"), ("curl ", "Anna Kowalski "), ("curl a", "|a"), ("gh ", "-R a/b "), ("curl ", "#'\n"),
-    ("ssh a.corp.example '", "echo a; "),
+    ("ssh a.corp.example '", "echo a; "), ("curl a <<-A\n", "\tx\n"), ("curl a; ", "{ "), ("git config ", "${ "),
 ])
 def test_a_scan_grows_with_its_input(before, unit):
     def run(size):

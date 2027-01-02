@@ -30,7 +30,7 @@ def main() -> int:
         return 2
     tool, args = sys.argv[1], sys.argv[2:]
     ident, strict = load_identity()
-    texts = [" ".join([tool, *args])]
+    bodies = []
     for i, a in enumerate(args):  # bodies and headers read from files: -d @body.json, -H @headers.txt, -K config
         if a.startswith("--") and "=" in a:  # --data-binary=@body.json, --config=file
             flag, _, val = a.partition("=")
@@ -39,8 +39,8 @@ def main() -> int:
         path = a[1:] if a.startswith("@") else (args[i + 1] if a in ("-K", "--config", "--post-file",
                                                                       "--body-file") and i + 1 < len(args) else "")
         if path and path != "-" and Path(path).is_file() and Path(path).stat().st_size < 2_000_000:
-            texts.append(Path(path).read_text(encoding="utf-8", errors="replace"))
-    found = scan_tool_call("Bash", {"command": texts}, ident, strict)
+            bodies.append(Path(path).read_text(encoding="utf-8", errors="replace"))
+    found = scan_tool_call("Bash", {"command": [tool, *args, *bodies]}, ident, strict)
     if found:
         kinds = sorted({f.kind for f in found})
         _log({"tool": f"shim:{tool}", "blocked": True, "kinds": kinds})
